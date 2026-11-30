@@ -86,10 +86,28 @@ func TestMarshalName(t *testing.T) {
 		})
 	}
 
+	// a Cyrillic passport series in serialNumber is transliterated, as in the ЦЗО example
+	var rdns []asn1.RawValue
+	if _, err := asn1.Unmarshal(readCert(t, "czo-test-oldpass.der").RawSubject, &rdns); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(rdns, func(rdn asn1.RawValue) bool {
+		var set pkix.RelativeDistinguishedNameSET
+		_, err := asn1.Unmarshal(rdn.FullBytes, &set)
+		return err == nil && set[0].Type.Equal(asn1.ObjectIdentifier{2, 5, 4, 5})
+	})
+	if i < 0 {
+		t.Fatal("czo-test-oldpass.der has no serialNumber in its subject")
+	}
+	want := tlv(0x30, rdns[i].FullBytes)
+	if got, err := pki.MarshalName(pkix.Name{SerialNumber: "TINUA-СТ123456"}); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("MarshalName(serialNumber TINUA-СТ123456) = %x, %v, want %x", got, err, want)
+	}
+
 	for name, n := range map[string]pkix.Name{
 		"province":              {CommonName: "Тест", Province: []string{"Київська"}},
 		"extra names":           {CommonName: "Тест", ExtraNames: []pkix.AttributeTypeAndValue{{Type: asn1.ObjectIdentifier{2, 5, 4, 97}, Value: "NTRUA-00000000"}}},
-		"serial not printable":  {CommonName: "Тест", SerialNumber: "ТІН-1"},
+		"serial not printable":  {CommonName: "Тест", SerialNumber: "№1"},
 		"country not printable": {CommonName: "Тест", Country: []string{"УА"}},
 	} {
 		if got, err := pki.MarshalName(n); err == nil {

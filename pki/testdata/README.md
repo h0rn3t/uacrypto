@@ -19,6 +19,7 @@
 | `monobank-ca.der` | КНЕДП monobank \| Universal Bank | — |
 | `monobank-cmp-kupyna512.der` | CMP-сервер КНЕДП monobank, підпис ДСТУ 4145 + Купина-512 | `monobank-ca.der` |
 | `ukrgasbank-tsp.der` | TSP-сервер КНЕДП АБ «УКРГАЗБАНК», серійний номер `2D8136B9…58000000`; ЄДРПОУ `23697280` у `subjectDirectoryAttributes` | ЗЦ НБУ, UA-00032106-2019 |
+| `czo-test-oldpass.der` | приклад ЦЗО [38-1640](https://czo.gov.ua/trancertexamples): особа без РНОКПП, паспорт `СТ123456` транслітеровано як `ST123456` у `subjectDirectoryAttributes` і `TINUA-ST123456` у `serialNumber`; завантажено 2026-11-30 з Base64 у DER, SHA-256 `62e7efae…a8f41652` | тестовий ЦСК ЦЗО, UA-43395033-2101 |
 
 Позначки часу (RFC 3161), отримані 2026-11-04 від публічних TSA на запит із гешем рядка
 `uacrypto test`; у файлі — сам токен, CMS SignedData з TSTInfo:
