@@ -436,8 +436,11 @@ func ParseSubjectAttributes(cert *x509.Certificate) (SubjectAttributes, error) {
 
 // MarshalSubjectAttributes returns the non-critical subjectDirectoryAttributes
 // extension with the codes of a, DRFO first, as Ukrainian CAs write it, for
-// x509.Certificate.ExtraExtensions. A code must be a valid PrintableString,
-// and at least one must be set.
+// x509.Certificate.ExtraExtensions. Ukrainian letters in a code, such as the
+// passport series of a person without РНОКПП, are transliterated into Latin
+// by the table of постанова КМУ від 27.01.2010 № 55, as the ЦЗО requires;
+// the result must be a valid PrintableString, and at
+// least one code must be set.
 func MarshalSubjectAttributes(a SubjectAttributes) (pkix.Extension, error) {
 	var attrs []attribute
 	for _, code := range []struct {
@@ -447,7 +450,7 @@ func MarshalSubjectAttributes(a SubjectAttributes) (pkix.Extension, error) {
 		if code.value == "" {
 			continue
 		}
-		v, err := asn1.MarshalWithParams(code.value, "printable")
+		v, err := asn1.MarshalWithParams(transliterate(code.value), "printable")
 		if err != nil {
 			return pkix.Extension{}, fmt.Errorf("pki: subject attribute %v: %w", code.oid, err)
 		}
@@ -467,6 +470,8 @@ func MarshalSubjectAttributes(a SubjectAttributes) (pkix.Extension, error) {
 // form of Ukrainian CAs, for x509.Certificate.RawSubject: one attribute per
 // RDN in the order O, OU, CN, serialNumber, C, L, serialNumber and C as
 // PrintableString and the others as UTF8String; empty values are left out.
+// Ukrainian letters in serialNumber, such as TINUA-СТ123456 for a passport,
+// are transliterated into Latin by the same table as in MarshalSubjectAttributes.
 // crypto/x509 would write another order and a PrintableString wherever the
 // value allows it. Province, StreetAddress, PostalCode and ExtraNames are not
 // supported; Names, which only parsing fills, is ignored.
@@ -483,7 +488,7 @@ func MarshalName(name pkix.Name) ([]byte, error) {
 		{oidOrganization, "utf8", name.Organization},
 		{oidOrganizationalUnit, "utf8", name.OrganizationalUnit},
 		{oidCommonName, "utf8", []string{name.CommonName}},
-		{oidSerialNumber, "printable", []string{name.SerialNumber}},
+		{oidSerialNumber, "printable", []string{transliterate(name.SerialNumber)}},
 		{oidCountry, "printable", name.Country},
 		{oidLocality, "utf8", name.Locality},
 	} {
@@ -499,6 +504,53 @@ func MarshalName(name pkix.Name) ([]byte, error) {
 		}
 	}
 	return asn1.Marshal(rdns)
+}
+
+// ukrainianLatin maps a lowercase Ukrainian letter to its Latin form at the
+// start of a word and elsewhere, by the table of постанова КМУ від 27.01.2010
+// № 55; the soft sign and the apostrophes are dropped.
+var ukrainianLatin = map[rune][2]string{
+	'а': {"a", "a"}, 'б': {"b", "b"}, 'в': {"v", "v"}, 'г': {"h", "h"},
+	'ґ': {"g", "g"}, 'д': {"d", "d"}, 'е': {"e", "e"}, 'є': {"ye", "ie"},
+	'ж': {"zh", "zh"}, 'з': {"z", "z"}, 'и': {"y", "y"}, 'і': {"i", "i"},
+	'ї': {"yi", "i"}, 'й': {"y", "i"}, 'к': {"k", "k"}, 'л': {"l", "l"},
+	'м': {"m", "m"}, 'н': {"n", "n"}, 'о': {"o", "o"}, 'п': {"p", "p"},
+	'р': {"r", "r"}, 'с': {"s", "s"}, 'т': {"t", "t"}, 'у': {"u", "u"},
+	'ф': {"f", "f"}, 'х': {"kh", "kh"}, 'ц': {"ts", "ts"}, 'ч': {"ch", "ch"},
+	'ш': {"sh", "sh"}, 'щ': {"shch", "shch"}, 'ю': {"yu", "iu"}, 'я': {"ya", "ia"},
+	'ь': {}, '\'': {}, '’': {}, 'ʼ': {},
+}
+
+// transliterate replaces the Ukrainian letters of s with Latin ones by the
+// table of постанова КМУ від 27.01.2010 № 55, which the ЦЗО requires for
+// PrintableString values (czo.gov.ua/translit): "зг" becomes "zgh", and an
+// uppercase letter starts its Latin form with a capital, as in Zh. Other
+// characters are kept.
+func transliterate(s string) string {
+	var b strings.Builder
+	var prev rune // the previous character in lowercase, 0 at the start
+	for _, r := range s {
+		lower := unicode.ToLower(r)
+		forms, ok := ukrainianLatin[lower]
+		if !ok {
+			b.WriteRune(r)
+			prev = lower
+			continue
+		}
+		latin := forms[1]
+		switch {
+		case lower == 'г' && prev == 'з':
+			latin = "gh"
+		case !unicode.IsLetter(prev) && !strings.ContainsRune("'’ʼ", prev):
+			latin = forms[0] // the start of a word; an apostrophe is inside one
+		}
+		if r != lower && latin != "" {
+			latin = strings.ToUpper(latin[:1]) + latin[1:]
+		}
+		b.WriteString(latin)
+		prev = lower
+	}
+	return b.String()
 }
 
 // MarshalAuthorityKeyIdentifier returns the non-critical
