@@ -95,3 +95,60 @@ func TestToDER(t *testing.T) {
 		}
 	}
 }
+
+// nest wraps inner in depth SEQUENCEs; the one at indefinite, counted from
+// 0 outermost, has the indefinite length of BER, the others DER lengths.
+func nest(inner []byte, depth, indefinite int) []byte {
+	for d := depth - 1; d >= 0; d-- {
+		if d == indefinite {
+			inner = berSeq(inner)
+			continue
+		}
+		inner = append(append([]byte{0x30}, derLength(len(inner))...), inner...)
+	}
+	return inner
+}
+
+// derLength is the DER length of n up to 0xffff.
+func derLength(n int) []byte {
+	octets := []byte{byte(n >> 8), byte(n)} //nolint:gosec // G115: the low octets of n
+	switch {
+	case n < 0x80:
+		return octets[1:]
+	case n < 0x100:
+		return []byte{0x81, octets[1]}
+	}
+	return []byte{0x82, octets[0], octets[1]}
+}
+
+func TestCheckIITForms(t *testing.T) {
+	five := []byte{0x02, 0x01, 0x05}
+	// IIT reads BER lengths down to the seventh level of a SignedData and
+	// refuses them deeper and chunked strings anywhere (parity/iit, 2026-12-03)
+	tests := []struct {
+		name    string
+		in      []byte
+		wantErr bool
+	}{
+		{name: "DER", in: nest(five, 9, -1)},
+		{name: "indefinite outermost", in: nest(five, 9, 0)},
+		{name: "indefinite at level 6", in: nest(five, 9, 6)},
+		{name: "indefinite at level 7", in: nest(five, 9, 7), wantErr: true},
+		{name: "indefinite at level 8", in: nest(five, 9, 8), wantErr: true},
+		{name: "long length outermost", in: []byte{0x30, 0x84, 0, 0, 0, 3, 0x02, 0x01, 0x05}},
+		{
+			name: "long length at level 7",
+			in:   nest([]byte{0x30, 0x81, 0x03, 0x02, 0x01, 0x05}, 7, -1), wantErr: true,
+		},
+		{name: "long DER length at level 7", in: nest(append([]byte{0x04, 0x81, 0x80}, make([]byte, 0x80)...), 7, -1)},
+		{name: "chunked OCTET STRING outermost", in: []byte{0x24, 0x06, 0x04, 0x01, 'a', 0x04, 0x01, 'b'}, wantErr: true},
+		{name: "chunked OCTET STRING at level 5", in: nest([]byte{0x24, 0x80, 0x04, 0x01, 'a', 0x00, 0x00}, 5, -1), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := pki.CheckIITForms(tt.in); (err != nil) != tt.wantErr {
+				t.Errorf("checkIITForms(%x) error = %v, want error %v", tt.in, err, tt.wantErr)
+			}
+		})
+	}
+}

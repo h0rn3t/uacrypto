@@ -80,7 +80,7 @@ type signedData struct {
 func parseSignedData(der []byte) (*signedData, error) {
 	der, err := toDER(der)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	// encoding/asn1 keeps the [0] EXPLICIT wrapper in a RawValue: Bytes is the inner value
 	var ci struct {
@@ -88,14 +88,14 @@ func parseSignedData(der []byte) (*signedData, error) {
 		Content     asn1.RawValue `asn1:"explicit,tag:0"`
 	}
 	if err := unmarshal(der, &ci); err != nil {
-		return nil, fmt.Errorf("pki: ContentInfo: %w", err)
+		return nil, fmt.Errorf("%w: ContentInfo: %w", ErrMalformed, err)
 	}
 	if !ci.ContentType.Equal(oidSignedData) {
-		return nil, fmt.Errorf("pki: content type %v is not SignedData", ci.ContentType)
+		return nil, fmt.Errorf("%w: content type %v is not SignedData", ErrMalformed, ci.ContentType)
 	}
 	sd := new(signedData)
 	if err := unmarshal(ci.Content.Bytes, sd); err != nil {
-		return nil, fmt.Errorf("pki: SignedData: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	return sd, nil
 }
@@ -112,12 +112,14 @@ func (sd *signedData) marshal() ([]byte, error) {
 	}{oidSignedData, asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: inner}})
 }
 
-// VerifySignedData verifies a CMS SignedData (RFC 5652) in DER or BER whose
-// signers use DSTU 4145, as IIT-compatible software, Ukrainian TSAs and
-// Bouncy Castle write it; BER comes from streaming signers, with indefinite
-// lengths and the content in chunks. Every SignerInfo must verify, and so must the signature
-// time-stamp of a CAdES-T signer and the validation data of a CAdES-X Long
-// one. When the SignedData carries no content, detached is the signed
+// VerifySignedData verifies a CMS SignedData (RFC 5652) whose signers use
+// DSTU 4145, as IIT-compatible software, Ukrainian TSAs and Bouncy Castle
+// write it. It reads DER and the BER the IIT library reads, so that the two
+// accept the same signatures: indefinite and non-minimal lengths down to the
+// seventh level of nesting (ContentInfo is the first), DER below, and the
+// content in one OCTET STRING, not in chunks; other BER is ErrMalformed.
+// Every SignerInfo must verify, and so must the signature time-stamp of a
+// CAdES-T signer and the validation data of a CAdES-X Long one. When the SignedData carries no content, detached is the signed
 // content; otherwise detached must be nil. The signer, TSA and OCSP responder
 // certificates are looked up in the SignedData, the time-stamp token or OCSP
 // response, the certValues attribute, and then in certs: IIT leaves the TSA
@@ -125,12 +127,17 @@ func (sd *signedData) marshal() ([]byte, error) {
 // (CACertificates.p7b of the ЦЗО) to verify its CAdES-T and CAdES-X Long.
 //
 // VerifySignedData returns the content and the signers in SignerInfo order. It
-// checks signatures only: the signer certificates are not checked against any
-// trust anchor. A signature or message digest that does not match is
-// ErrInvalidSignature. When SigningCertificate or SigningCertificateV2 is
-// present, its first reference must match the certificate used to verify the
+// checks signatures only: check the signer and TSA certificates against the
+// trusted CAs with VerifyCertificate and their status with CheckRevocation.
+// Input that is not a SignedData with signers is ErrMalformed, a signer whose
+// certificate is nowhere is ErrCertificateNotFound, and a signature or
+// message digest that does not match is ErrInvalidSignature. When
+// SigningCertificate or SigningCertificateV2 is present, its first reference must match the certificate used to verify the
 // signature, including its issuer and serial number when specified.
 func VerifySignedData(der, detached []byte, certs []*x509.Certificate) (content []byte, signers []Signer, err error) {
+	if err := checkIITForms(der); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrMalformed, err)
+	}
 	_, content, signers, err = verifySignedData(der, detached, certs)
 	return content, signers, err
 }
@@ -141,12 +148,15 @@ func verifySignedData(der, detached []byte, certs []*x509.Certificate) (asn1.Obj
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if len(sd.SignerInfos) == 0 {
+		return nil, nil, nil, fmt.Errorf("%w: no signers", ErrMalformed)
+	}
 	var encap struct {
 		Type    asn1.ObjectIdentifier
 		Content asn1.RawValue `asn1:"optional,explicit,tag:0"`
 	}
 	if err := unmarshal(sd.Encap.FullBytes, &encap); err != nil {
-		return nil, nil, nil, fmt.Errorf("pki: EncapsulatedContentInfo: %w", err)
+		return nil, nil, nil, fmt.Errorf("%w: EncapsulatedContentInfo: %w", ErrMalformed, err)
 	}
 
 	var content []byte
@@ -158,7 +168,7 @@ func verifySignedData(der, detached []byte, certs []*x509.Certificate) (asn1.Obj
 		return nil, nil, nil, errors.New("pki: SignedData carries no content and no detached content was given")
 	case attached:
 		if err := unmarshal(encap.Content.Bytes, &content); err != nil {
-			return nil, nil, nil, fmt.Errorf("pki: eContent: %w", err)
+			return nil, nil, nil, fmt.Errorf("%w: eContent: %w", ErrMalformed, err)
 		}
 	default:
 		content = detached
@@ -166,23 +176,20 @@ func verifySignedData(der, detached []byte, certs []*x509.Certificate) (asn1.Obj
 
 	pool, err := sd.certificates()
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	pool = append(pool, certs...)
 
-	if len(sd.SignerInfos) == 0 {
-		return nil, nil, nil, errors.New("pki: SignedData has no signers")
-	}
 	signers := make([]Signer, 0, len(sd.SignerInfos))
 	for i, si := range sd.SignerInfos {
 		match, err := certificateMatcher(si.SID)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("pki: signer %d: %w", i, err)
+			return nil, nil, nil, fmt.Errorf("%w: signer %d: %w", ErrMalformed, i, err)
 		}
 		// several certificates can carry the SID, as a renewed certificate of
 		// the same key does: the signature and its ESS reference pick the one
 		var signer Signer
-		err = errors.New("certificate not found")
+		err = ErrCertificateNotFound
 		for _, cert := range pool {
 			if !match(cert) {
 				continue
@@ -240,7 +247,7 @@ func findCertificate(id asn1.RawValue, pool []*x509.Certificate) (*x509.Certific
 	if i := slices.IndexFunc(pool, match); i >= 0 {
 		return pool[i], nil
 	}
-	return nil, errors.New("certificate not found")
+	return nil, ErrCertificateNotFound
 }
 
 // certificateMatcher reports whether a certificate is the one id names, as

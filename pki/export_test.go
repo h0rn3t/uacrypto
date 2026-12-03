@@ -20,6 +20,9 @@ func SignContent(random io.Reader, contentType asn1.ObjectIdentifier, content []
 // ToDER lets tests reach the BER normalization of the parsers.
 var ToDER = toDER
 
+// CheckIITForms lets tests reach the BER forms VerifySignedData accepts.
+var CheckIITForms = checkIITForms
+
 // The steps of EnvelopedData, for the jkurwa envelope whose IV
 // DecryptEnvelopedData rejects.
 var (

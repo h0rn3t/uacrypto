@@ -7,8 +7,11 @@
 // signature of a certificate parsed by crypto/x509, the way Bouncy Castle and
 // the IIT library do; ParseSubjectAttributes reads the subject's РНОКПП and
 // ЄДРПОУ codes. VerifySignedData checks CMS SignedData: signed files
-// (.p7s) and time-stamp tokens. OCSPClient and ParseOCSPResponse check the
-// revocation status of a certificate, ParseRevocationList and RevocationStatus
+// (.p7s) and time-stamp tokens. VerifyCertificate checks the path of a signer
+// or TSA certificate to trusted CAs at the time of a signature, and
+// CheckRevocation the status of the signer certificate by OCSP. OCSPClient
+// and ParseOCSPResponse check the revocation status of a certificate,
+// ParseRevocationList and RevocationStatus
 // check it by full and delta CRLs, and AddValidationData stores the
 // statuses in a signature as CAdES-X Long.
 //
@@ -55,8 +58,38 @@ import (
 	"github.com/h0rn3t/uacrypto/kupyna"
 )
 
-// ErrInvalidSignature is returned when a well-formed signature does not verify.
-var ErrInvalidSignature = errors.New("pki: invalid signature")
+// Errors a verifier tells apart with errors.Is to name why it refuses a
+// signature.
+var (
+	// ErrInvalidSignature is returned when a well-formed signature does not verify.
+	ErrInvalidSignature = errors.New("pki: invalid signature")
+
+	// ErrMalformed is returned when the input is not a CMS SignedData:
+	// neither DER nor BER, another content type, or no signers.
+	ErrMalformed = errors.New("pki: malformed SignedData")
+
+	// ErrCertificateNotFound is returned when the certificate of a signer is
+	// neither in the SignedData nor among the certificates passed in.
+	ErrCertificateNotFound = errors.New("pki: signer certificate not found")
+
+	// ErrUntrusted is returned when no certificate path leads to a trusted
+	// root, a certificate of the path may not do what it does, or the CA does
+	// not know the certificate (OCSPUnknown).
+	ErrUntrusted = errors.New("pki: certificate not trusted")
+
+	// ErrExpired is returned when a certificate was not valid at the time
+	// that matters, the time of the signature.
+	ErrExpired = errors.New("pki: certificate not valid at the time")
+
+	// ErrRevoked is returned when a certificate was revoked at the time that
+	// matters.
+	ErrRevoked = errors.New("pki: certificate revoked")
+
+	// ErrRevocationUnavailable is returned when the revocation status of a
+	// certificate cannot be learnt: no fresh OCSP response is at hand and the
+	// OCSP responder is not asked, fails or answers too old a status.
+	ErrRevocationUnavailable = errors.New("pki: revocation status unavailable")
+)
 
 var (
 	oidDSTU4145LE        = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 1, 1}

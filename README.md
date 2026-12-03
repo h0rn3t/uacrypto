@@ -110,7 +110,8 @@ codes, err := pki.ParseSubjectAttributes(cert) // codes.DRFO — РНОКПП, c
 РНОКПП і код ЄДРПОУ українські ЦСК пишуть у розширенні `subjectDirectoryAttributes`
 (OID `1.2.804.2.1.1.1.11.1.4.1.1` і `…4.2.1`); порожнє поле означає, що коду в сертифікаті немає.
 
-Перевіряється лише підпис. Строк дії, призначення ключа й імена перевіряйте засобами `crypto/x509`.
+`CheckCertificateSignature` перевіряє лише підпис. Ланцюг до довірених ЦСК, строки дії й призначення
+ключа перевіряє `VerifyCertificate` (див. нижче): `x509.Certificate.Verify` ДСТУ 4145 не знає.
 
 ### Перевірка підписаного файла (CMS, `.p7s`)
 
@@ -130,8 +131,63 @@ _, signers, err = pki.VerifySignedData(p7s, nil, czoBundle)       // серти�
 Перевіряються всі підписувачі: атрибути `contentType` і `messageDigest`, потім підпис ДСТУ 4145.
 Підпис приймається і в записі ІІТ (`r‖s` як є), і в записі Bouncy Castle (`r‖s` у вкладеному
 OCTET STRING). Позначка часу RFC 3161 — теж CMS SignedData, її перевіряє та сама функція.
-Підпис приймається в DER і в BER, який пишуть потокові засоби (невизначені довжини, вміст шматками);
-довіру до сертифікатів підписувачів перевіряйте окремо.
+Підпис приймається в DER і в тому BER, який читає бібліотека ІІТ, щоб обидві приймали ті самі підписи:
+невизначені й надлишкові довжини на перших семи рівнях вкладеності (ContentInfo — перший), глибше лише DER,
+вміст одним OCTET STRING, а не шматками. Інший BER, зокрема від потокових засобів Bouncy Castle, — `ErrMalformed`;
+довіру до сертифікатів підписувачів і статус перевіряйте окремо, як у наступному розділі.
+
+### Довіра, строк дії й відкликання
+
+```go
+bundle, err := pki.ParseCertificateBundle(caP7B) // CACertificates.p7b ЦЗО
+inSignature, err := pki.ParseCertificateBundle(p7s)
+_, signers, err := pki.VerifySignedData(p7s, nil, bundle)
+
+s := signers[0]
+at := time.Now()
+if s.TimeStamp != nil {
+	at = s.TimeStamp.Time
+	// мітка часу, якій не довіряють, може «посунути» час підпису
+	_, err = pki.VerifyCertificate(s.TimeStamp.Certificate, pki.VerifyOptions{Roots: bundle, Time: at})
+}
+chain, err := pki.VerifyCertificate(s.Certificate, pki.VerifyOptions{
+	Roots:         bundle,
+	Intermediates: slices.Concat(inSignature, s.Chain),
+	Time:          at,
+	KeyUsage:      x509.KeyUsageDigitalSignature | x509.KeyUsageContentCommitment,
+})
+err = pki.CheckRevocation(ctx, chain, pki.RevocationOptions{
+	Time:      at,
+	Responses: s.OCSP,          // відповіді OCSP з CAdES-X Long, якщо вони є
+	OCSP:      &pki.OCSPClient{}, // інакше — сервер OCSP, названий у сертифікаті
+})
+```
+
+`VerifyCertificate` будує шлях від сертифіката до самопідписаного кореня з `Roots`, через решту `Roots` і
+`Intermediates`, і перевіряє
+підпис ДСТУ 4145 кожної ланки, строк дії кожного сертифіката на час `Time`, що кожен видавець є ЦСК
+(`basicConstraints` з cA, `keyCertSign`, обмеження довжини шляху) і що ключ сертифіката дозволяє
+`KeyUsage`. Як і в ІІТ, шлях закінчується лише на самопідписаному корені: ЦСК у `Roots` без свого кореня
+не довірений, а самопідписаний сертифікат поза `Roots` — теж. Обмеження імен, політики й
+необроблені критичні розширення не перевіряються: кореневий сертифікат ЦЗО 2020 року позначає
+критичним `qcStatements`, якого `crypto/x509` не знає.
+
+`CheckRevocation`, як і ІІТ, перевіряє статус лише сертифіката підписувача: бере його з `Responses`, а якщо
+там його немає — у сервера OCSP. Статус ЦСК не перевіряється, тож CAdES-X Long без «повних даних ЦСК»
+достатньо. Відкликання після `Time` підпису не шкодить. Статус має бути відомий не раніше
+ніж за `MaxAge` (типово 30 хвилин) до `Time`.
+
+Причину відмови розрізняють через `errors.Is`:
+
+| Помилка | Що сталося |
+|---|---|
+| `pki.ErrMalformed` | це не CMS SignedData (не DER і не BER, BER, якого не читає ІІТ, інший тип, немає підписувачів) |
+| `pki.ErrCertificateNotFound` | сертифіката підписувача немає ні в підписі, ні в `certs` |
+| `pki.ErrInvalidSignature` | підпис чи геш не збігаються |
+| `pki.ErrUntrusted` | шляху до самопідписаного кореня з `Roots` немає, ланка не має права на свою роль, ЦСК не знає сертифіката (OCSP unknown) |
+| `pki.ErrExpired` | сертифікат не діяв на час `Time` |
+| `pki.ErrRevoked` | сертифікат відкликано до `Time` |
+| `pki.ErrRevocationUnavailable` | статусу немає: сервер OCSP недоступний чи відповів невалідно, відповідь застара |
 
 ### Підпис файла (CMS, CAdES-BES)
 
@@ -187,8 +243,8 @@ CAdES-B-LT з EN 319 122: так їх називають і [тестові пр
 гешуються алгоритмом підписувача. Потрібен CAdES-T; відкликаний чи невідомий сертифікат — помилка.
 
 `VerifySignedData` читає обидві форми: звіряє посилання зі значеннями, будує шлях і перевіряє кожну
-наявну відповідь OCSP, а статуси й час відповідей лишає на ваш розсуд; довіру до кореня перевіряйте
-окремо. Обидві форми перевірено на тестових прикладах ЦЗО (`pki/testdata/czo-test-*`).
+наявну відповідь OCSP, а статуси й час відповідей лишає на ваш розсуд: їх і довіру до кореня перевіряють
+`VerifyCertificate` і `CheckRevocation`. Обидві форми перевірено на тестових прикладах ЦЗО (`pki/testdata/czo-test-*`).
 
 ### Контейнери ASiC (`.asics`, `.asice`)
 

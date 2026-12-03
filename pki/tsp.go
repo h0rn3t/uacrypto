@@ -56,7 +56,9 @@ type tstInfo struct {
 // VerifyTimeStamp verifies the RFC 3161 time-stamp token, DER or BER, over
 // data: the DSTU 4145 signature of the token, a TSA certificate for time
 // stamping, and the message imprint, a Kupyna or GOST 34.311 (ДКЕ №1) hash of
-// data. A token over other data is ErrInvalidSignature.
+// data. A token over other data is ErrInvalidSignature. The TSA certificate
+// is not checked against any trust anchor: check it with VerifyCertificate at
+// TimeStamp.Time, or a forged token can move the time of a signature.
 func VerifyTimeStamp(token, data []byte) (*TimeStamp, error) {
 	ts, _, err := verifyTimeStamp(token, data, nil)
 	return ts, err
@@ -66,6 +68,11 @@ func VerifyTimeStamp(token, data []byte) (*TimeStamp, error) {
 // token and looks the TSA certificate up in certs when the token lacks it.
 func verifyTimeStamp(token, data []byte, certs []*x509.Certificate) (*TimeStamp, *big.Int, error) {
 	contentType, content, signers, err := verifySignedData(token, nil, certs)
+	if errors.Is(err, ErrCertificateNotFound) {
+		// %v: the TSA certificate missing is not the certificate of the
+		// signature that carries the token missing
+		return nil, nil, fmt.Errorf("pki: the TSA certificate is not known: %v", err)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

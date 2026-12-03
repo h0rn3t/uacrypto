@@ -155,7 +155,7 @@ func (f *pdfFile) verifySignature(ref pdfRef, pool []*x509.Certificate, dss long
 	signed := slices.Concat(f.data[:br[1]], f.data[br[2]:br[2]+br[3]])
 
 	// /Contents is zero-padded after the CMS
-	der, rest, err := berValue(contents, 0)
+	der, rest, err := berValue(contents, 0, nil)
 	if err != nil {
 		return sig, fmt.Errorf("/Contents: %w", err)
 	}
