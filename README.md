@@ -512,6 +512,8 @@ OpenJDK з ключем Bouncy Castle і ua-cryptography-pki (Rust) — спра
 ```go
 env, err := pki.EncryptEnvelopedData(rand.Reader, data, agreement, myCert, []*x509.Certificate{theirCert})
 data, err = pki.DecryptEnvelopedData(env, agreement, myCert, []*x509.Certificate{senderCert})
+
+env, err = pki.EncryptEnvelopedDataKalyna(rand.Reader, data, []*x509.Certificate{theirCert}) // профіль UAPKI
 ```
 
 Конверт — як у cryptonite, ІІТ і jkurwa: вміст шифрується ГОСТ 28147-89 у режимі CFB з ДКЕ сертифіката
@@ -522,6 +524,14 @@ data, err = pki.DecryptEnvelopedData(env, agreement, myCert, []*x509.Certificate
 режимі гамування та потокові (BER). Конверт нікого не автентифікує: щоб знати відправника, конверт
 підписують. Перевірено на конверті з тестів jkurwa (ключ, обгортання і вміст сходяться байт у байт) і
 звіркою з jkurwa в обидва боки (`make envelope` у `parity`).
+
+`EncryptEnvelopedDataKalyna` пише конверт профілю UAPKI: для кожного одержувача — ефемерний ключ,
+`dhSinglePass-cofactorDH-dstu7564kdf` (`1.2.804.2.1.1.1.1.3.7`, DH з кофактором, KDF на Купині-256 над
+повною шириною x), обгортання `Dstu7624Wrap` (`1.2.804.2.1.1.1.1.1.3.11`), вміст — Калина-256/256-CFB
+(`1.2.804.2.1.1.1.1.1.3.3.2`); сертифікат одержувача мусить мати `keyAgreement`. `DecryptEnvelopedData`
+розкриває такі конверти, а також конверти з DH без кофактора (`…3.8`, `dstu4145.PrivateKey.ECDHStandard`).
+Перевірено на конвертах `ENCRYPT` UAPKI з `pki/testdata` і звіркою з UAPKI в обидва боки
+(`make uapki-cms` у `parity`).
 
 ### Геші
 
@@ -661,6 +671,12 @@ h, err := gost34311.NewWithSbox(sbox)
 не звіряються.
 ¹⁰ імітовставка 32 і 64 біти; порожнє повідомлення `@li0ard/dstu` доповнює до нульового блока й шифрує його,
 а uacrypto, як cryptonite й UAPKI, дає нульову імітовставку, тож цей випадок не звіряється.
+
+Крім того, `make uapki` звіряє з `ec_dh` UAPKI спільний секрет ДСТУ 4145 з кофактором і без нього
+(`ECDH`, `ECDHStandard`): ✅ 50/50 і 50/50 на всіх 10 кривих. `make uapki-cms` звіряє конверти профілю UAPKI
+(Купина-256, `Dstu7624Wrap`, Калина-256/256-CFB) з повною бібліотекою UAPKI `1996c0f`: UAPKI розкриває
+✅ 8/8 конвертів uacrypto (вміст від 0 до 1000 байтів), uacrypto — ✅ 14/14 конвертів UAPKI з KDF `…3.7` і `…3.8`
+(порожнього вмісту `ENCRYPT` UAPKI не шифрує).
 
 `make czo` перевіряє кожен сертифікат із публічного пакета ЦСК
 [ЦЗО](https://czo.gov.ua/download/certificates/CACertificates.p7b) ключем його видавця: з 1003

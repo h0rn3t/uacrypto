@@ -70,7 +70,7 @@ func run(casesPath, sigsPath string) error {
 			if f[i] == "-" {
 				continue
 			}
-			if h[i], err = hex.DecodeString(f[i]); err != nil && f[0] != "S" { // S has a decimal curve and index
+			if h[i], err = hex.DecodeString(f[i]); err != nil && f[0] != "S" && f[0] != "A" { // S and A have a decimal curve and index
 				return fmt.Errorf("line %q: %w", at, err)
 			}
 		}

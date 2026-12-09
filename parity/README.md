@@ -21,6 +21,7 @@ make
 | [`cryptodstu/main.go`](cryptodstu/main.go) | [`crypto-dstu`](https://github.com/amaneshi/crypto-dstu) на коміті `d16ff7a` (ГОСТ 34.311, Купина, ГОСТ 28147: блок і CFB, Калина, ДСТУ 4145); окремий модуль, щоб основний лишався без залежностей |
 | [`li0ard/check.mjs`](li0ard/check.mjs) | [`@li0ard/dstu`](https://github.com/li0ard/dstu) 0.2.0 (ГОСТ 34.311, Купина, ГОСТ 28147: блок, CFB, імітовставка 32 і 64 біти, Калина, ДСТУ 4145). ГОСТ 28147 там — модуль `dstu9311`: ДСТУ ГОСТ 28147:2009 (російською) втратив чинність 01.12.2025, а на заміну УкрНДНЦ прийняв українською ДСТУ 9311:2024 (наказ від 30.12.2024 № 339) |
 | [`uapki/check.c`](uapki/check.c) | `uapkic` сертифікованої [UAPKI](https://github.com/specinfo-ua/UAPKI) (`make uapki`) |
+| [`uapki/cms.c`](uapki/cms.c), [`uapki_envelope.go`](uapki_envelope.go) | конверти CMS з повною UAPKI через її JSON API (`make uapki-cms`) |
 | [`rust/src/main.rs`](rust/src/main.rs) | `ua-cryptography-*` (зокрема `dstu7624` для Калини і `pki` для CMS), RustCrypto `kupyna`, `structured-dstu4145` |
 | [`iit/`](iit) | бібліотека ІІТ «Користувач ЦСК» (EU Sign) через `dlopen`, окремий модуль із cgo |
 | [`cryptonite/prng.c`](cryptonite/prng.c) | генератор ДСТУ 4145 сертифікованої [cryptonite](https://github.com/privat-it/cryptonite) (`make cryptonite`) |
@@ -62,11 +63,20 @@ cryptonite з фіксованого коміту (перевірка SHA-256), 
 [UAPKI](https://github.com/specinfo-ua/UAPKI) — форк cryptonite з експертним висновком (2021).
 `make uapki` завантажує вихідний код з фіксованого коміту (перевірка SHA-256), збирає `uapkic` (CMake,
 статична бібліотека), компілює [`uapki/check.c`](uapki/check.c) і звіряє ГОСТ 34.311, Купину, ГОСТ 28147
-(блок, CFB, імітовставка 32 і 64 біти), Калину й ДСТУ 4145 в обидва боки; підписи `uapkic` потім перевіряє
+(блок, CFB, імітовставка 32 і 64 біти), Калину й ДСТУ 4145 в обидва боки, а також спільний секрет ДСТУ 4145 з
+кофактором і без нього (`ec_dh`, рядки `A`); підписи `uapkic` потім перевіряє
 uacrypto. Потрібні `curl`, `cmake` і `cc`. `dstu4145_sign` бере лише геші довжиною 32, 48 і 64 байти,
 тож однобайтові випадки пропускаються. Порядок байтів у `uapkic` змішаний (див. коментар у `check.c`):
 `d` для `dstu4145_get_pubkey` little-endian, для `ec_init_sign` — big-endian; координати для
 `ec_init_verify` big-endian, решта — little-endian, як у ІІТ.
+
+`make uapki-cms` збирає всю бібліотеку UAPKI того самого коміту (CMake, C і C++, libcurl) і звіряє конверти CMS
+EnvelopedData профілю UAPKI (Купина-256, `Dstu7624Wrap`, Калина-256/256-CFB) з ключем і сертифікатом її тестів
+(`library/test/data/test-diia.p12`, `certs/diia-test-kep-7775604.cer`). `parity uapki-env-gen` пише конверти
+`EncryptEnvelopedDataKalyna` з вмістом від 0 до 1000 байтів; [`uapki/cms.c`](uapki/cms.c) через `process()` відкриває
+ключ, розкриває їх методом `DECRYPT` і порівнює вміст, а тоді шифрує той самий вміст методом `ENCRYPT` з KDF
+`…3.7` (DH з кофактором) і `…3.8` (без кофактора); `parity uapki-env-check` розкриває ці конверти uacrypto.
+Порожнього вмісту `ENCRYPT` не шифрує (`INVALID_PARAMETER`), тож у цьому напрямку його немає.
 
 ## Формати, які треба узгоджувати
 

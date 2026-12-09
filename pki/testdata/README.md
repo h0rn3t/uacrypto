@@ -121,3 +121,35 @@ EncapsulatedContentInfo і набір сертифікатів мають нев
 які друкує [`parity/cryptonite/prng.c`](../../parity/cryptonite/prng.c) — cryptonite з коміту `3618d340`
 (архів GitHub, SHA-256 `7da75f28…f27d8b`) із годинником, підставленим замість `time(NULL)`. Сіди й дані — з
 лінійного конгруентного генератора в `prng.c`; `make -C parity cryptonite` відтворює файл і порівнює байт у байт.
+
+Конверти CMS EnvelopedData профілю UAPKI (Купина-256, Dstu7624Wrap, Калина-256/256-CFB) створені
+2026-12-10 методом `ENCRYPT` UAPKI 3.0.0-dev з коміту
+[`1996c0f`](https://github.com/specinfo-ua/UAPKI/tree/1996c0fe56dbbc69f5b00d67784a5bc3033b57fe)
+для сертифіката `uapki-test-diia-encryption.cer`; UAPKI розшифрувала кожен методом `DECRYPT`.
+
+| Файл | Що це | Вміст |
+|---|---|---|
+| `uapki-kupyna-kalyna-7.der` | KDF `1.2.804.2.1.1.1.1.3.7` (ДГ з кофактором) | `uacrypto UAPKI CMS reference` |
+| `uapki-kupyna-kalyna-8.der` | KDF `1.2.804.2.1.1.1.1.3.8` (ДГ без кофактора) | те саме |
+| `uapki-kupyna-kalyna-7-zero-x.der` | KDF …3.7; x спільної точки починається з нульового байта | байт `8a` |
+| `uapki-kupyna-kalyna-8-zero-x.der` | KDF …3.8; так само | байт `8a` |
+| `uapki-test-diia.p12` | ключі тестів UAPKI `library/test/data/test-diia.p12`, без змін, пароль `testpassword` | — |
+| `uapki-test-diia-encryption.cer` | сертифікат ключа узгодження `library/test/data/certs/diia-test-kep-7775604.cer`, без змін | — |
+
+SHA-256:
+
+```text
+044631507902a1a60323d65767ed670014247e18ed635ed8cda20448ef3d2942  uapki-kupyna-kalyna-7.der
+9b1948a3a7fb402137795a1878013c620d26eaf910143d9dcde39013b4c484c3  uapki-kupyna-kalyna-8.der
+542446b81f795297a7b602dcfc41211d260dea13b8d22dd5a04f3446c88bc0b3  uapki-kupyna-kalyna-7-zero-x.der
+27d8b5c0043f188ade28651f31fcee912cf6b0c19b60bb130baad6a45939937f  uapki-kupyna-kalyna-8-zero-x.der
+8093289f2dca2453f30dd239afe61c9ee5d8b51024b59a8664b2c7c14d43593a  uapki-test-diia.p12
+400de869f3a72f14de1dbf193982d94b602b71b04fea66a2d3e539464df75e2d  uapki-test-diia-encryption.cer
+```
+
+Конверти з `zero-x` — по одному з 3000 конвертів UAPKI, на яких KDF, що обрізає нульові байти x (як для
+ГОСТ 34.311), дає хибний ключ: шість із 1500 для …3.7 і чотири з 1500 для …3.8. Файли `.p12` і `.cer`
+розповсюджуються за ліцензією BSD-2-Clause UAPKI (див. [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)).
+Конверти UAPKI з тими самими параметрами, але новими випадковими ключами, створює й звіряє
+`make -C parity uapki-cms`: UAPKI розкриває конверти `EncryptEnvelopedDataKalyna`, а uacrypto — конверти UAPKI
+з обома KDF.

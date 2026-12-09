@@ -48,6 +48,38 @@ func TestECDHCryptonite(t *testing.T) {
 	}
 }
 
+// The keys of dstu4145_dh_test in cryptonite's utest_dstu4145.c; want is what
+// ec_dh of uapkic (UAPKI 1996c0f) returns for them without the cofactor, and
+// with it the value of TestECDHCryptonite. Its top byte is zero.
+func TestECDHStandardUAPKI(t *testing.T) {
+	c, err := NamedCurve(M257)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k1, err := NewPrivateKey(c, leHex(t, "4854f9d1eeeaab9516288183f164044ec3cdbd00288856db40b4cdf07dfc140900"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, err := NewPrivateKey(c, leHex(t, "124356567867897806288183f164044ec3cdbd00288856db40b4cdf07123230800"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := hex.DecodeString("00579a9c5f4240becb6a895b6abe7dcfb4ca5820ef75d99530c91db062baaf4f10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name  string
+		priv  *PrivateKey
+		other *PublicKey
+	}{{"k1·Q2", k1, k2.Public()}, {"k2·Q1", k2, k1.Public()}} {
+		got, err := tt.priv.ECDHStandard(tt.other)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("ECDHStandard %s = %x, %v; want %x", tt.name, got, err, want)
+		}
+	}
+}
+
 func TestECDHAgreesOnEveryCurve(t *testing.T) {
 	for id := range 10 {
 		c, err := NamedCurve(id)
@@ -67,6 +99,11 @@ func TestECDHAgreesOnEveryCurve(t *testing.T) {
 		if err1 != nil || err2 != nil || !bytes.Equal(ab, ba) {
 			t.Errorf("curve %d: a·Qb = %x, %v; b·Qa = %x, %v; want equal", id, ab, err1, ba, err2)
 		}
+		sab, err1 := a.ECDHStandard(b.Public())
+		sba, err2 := b.ECDHStandard(a.Public())
+		if err1 != nil || err2 != nil || !bytes.Equal(sab, sba) || bytes.Equal(sab, ab) {
+			t.Errorf("curve %d: without the cofactor a·Qb = %x, %v; b·Qa = %x, %v; want equal and unlike %x", id, sab, err1, sba, err2, ab)
+		}
 		if len(ab) != (c.f.m+7)/8 {
 			t.Errorf("curve %d: shared secret is %d bytes, want %d", id, len(ab), (c.f.m+7)/8)
 		}
@@ -80,6 +117,9 @@ func TestECDHRejectsOtherCurve(t *testing.T) {
 	b, _ := GenerateKey(c2, rand.Reader)
 	if got, err := a.ECDH(b.Public()); err == nil {
 		t.Errorf("ECDH(key on another curve) = %x, nil; want an error", got)
+	}
+	if got, err := a.ECDHStandard(b.Public()); err == nil {
+		t.Errorf("ECDHStandard(key on another curve) = %x, nil; want an error", got)
 	}
 }
 

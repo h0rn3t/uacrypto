@@ -78,8 +78,12 @@ func run(args []string, out io.Writer) error {
 		return envelopeGen(args[1])
 	case len(args) == 3 && args[0] == "envelope-check":
 		return envelopeCheck(args[1], args[2], out)
+	case len(args) == 4 && args[0] == "uapki-env-gen":
+		return uapkiEnvelopeGen(args[1], args[2], args[3])
+	case len(args) == 4 && args[0] == "uapki-env-check":
+		return uapkiEnvelopeCheck(args[1], args[2], args[3], out)
 	}
-	return errors.New("usage: parity gen | parity verify <signatures.txt> | parity czo <CACertificates.p7b> | parity cms <rust.txt> <go.txt> | parity tsa <URL> <rust_cms.txt> <rust_t.txt> <go.txt> | parity envelope-gen <go_env.txt> | parity envelope-check <go_env.txt> <jkurwa_env.txt>")
+	return errors.New("usage: parity gen | parity verify <signatures.txt> | parity czo <CACertificates.p7b> | parity cms <rust.txt> <go.txt> | parity tsa <URL> <rust_cms.txt> <rust_t.txt> <go.txt> | parity envelope-gen <go_env.txt> | parity envelope-check <go_env.txt> <jkurwa_env.txt> | parity uapki-env-gen <p12> <cer> <uapki_env_go.txt> | parity uapki-env-check <p12> <cer> <uapki_env.txt>")
 }
 
 func encode(b []byte) string {
@@ -205,6 +209,41 @@ func generate(w io.Writer) error {
 				return err
 			}
 			if _, err := fmt.Fprintln(w, "S", id, i, encode(key.Bytes()), encode(key.Public().Bytes()), encode(hash), rr.Text(16), ss.Text(16), encode(dstu4145.MarshalSignature(c, rr, ss))); err != nil {
+				return err
+			}
+		}
+	}
+
+	return generateECDH(w, rng)
+}
+
+// generateECDH writes the Diffie–Hellman cases, with and without the cofactor:
+//
+//	A <curve> <index> <d> <the other key Q> <x of h·d·Q> <x of d·Q>
+func generateECDH(w io.Writer, rng io.Reader) error {
+	for id := range 10 {
+		c, err := dstu4145.NamedCurve(id)
+		if err != nil {
+			return err
+		}
+		for i := range 5 {
+			key, err := dstu4145.GenerateKey(c, rng)
+			if err != nil {
+				return err
+			}
+			other, err := dstu4145.GenerateKey(c, rng)
+			if err != nil {
+				return err
+			}
+			withCofactor, err := key.ECDH(other.Public())
+			if err != nil {
+				return err
+			}
+			standard, err := key.ECDHStandard(other.Public())
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintln(w, "A", id, i, encode(key.Bytes()), encode(other.Public().Bytes()), encode(withCofactor), encode(standard)); err != nil {
 				return err
 			}
 		}

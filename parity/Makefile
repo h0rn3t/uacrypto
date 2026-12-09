@@ -5,6 +5,7 @@
 #   make iit IIT_LIB=…/euscp.dylib — звірка з бібліотекою ІІТ «Користувач ЦСК» (окремо: вона не постачається з репозиторієм)
 #   make cryptonite — генератор ДСТУ 4145 cryptonite (C-компілятор; вихідний код завантажується за фіксованим комітом)
 #   make uapki    — звірка з uapkic, бібліотекою примітивів UAPKI (cmake і C-компілятор; код за фіксованим комітом)
+#   make uapki-cms — конверти CMS з Купиною й Калиною в обидва боки з повною UAPKI (cmake, C і C++, libcurl)
 #   make clean    — прибрати згенероване
 
 TSA_URL    ?= http://ca.diia.gov.ua/services/tsp/
@@ -20,11 +21,14 @@ UAPKI_SHA256 := b2df7392abb7c8fe72047580f360b262c793e395a7549f1a6735916dc5b912b3
 UAPKI_URL    := https://github.com/specinfo-ua/UAPKI/archive/$(UAPKI_REV).tar.gz
 UAPKIC_SRC   := $(OUT)/UAPKI-$(UAPKI_REV)/library/uapkic
 UAPKIC_LIB   := $(OUT)/uapkic-build/libuapkic.a
+UAPKI_LIB    := $(OUT)/UAPKI-$(UAPKI_REV)/library
+UAPKI_BUILD  := $(OUT)/uapki-cms-build
+UAPKI_DATA   := $(UAPKI_LIB)/test/data
 CC         ?= cc
 CMAKE      ?= cmake
 BUN        ?= bun
 
-.PHONY: all cms envelope tsa czo iit cryptonite uapki clean
+.PHONY: all cms envelope tsa czo iit cryptonite uapki uapki-cms clean
 SIGS := $(addprefix $(OUT)/,rust_sigs.txt cryptodstu_sigs.txt jkurwa_sigs.txt li0ard_sigs.txt)
 all: $(OUT)/cases.txt $(SIGS) cms envelope
 	cat $(SIGS) > $(OUT)/foreign_sigs.txt
@@ -131,6 +135,22 @@ uapki: $(OUT)/cases.txt $(UAPKIC_LIB) uapki/check.c
 	$(CC) -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -I$(UAPKIC_SRC)/include -o $(OUT)/uapki_check uapki/check.c $(UAPKIC_LIB) -lpthread
 	$(OUT)/uapki_check $(OUT)/cases.txt $(OUT)/uapki_sigs.txt
 	go run . verify $(OUT)/uapki_sigs.txt
+
+$(UAPKI_BUILD)/built: $(UAPKIC_SRC)
+	$(CMAKE) -S $(UAPKI_LIB) -B $(UAPKI_BUILD) -DUAPKI_DISABLE_COPY=ON
+	$(CMAKE) --build $(UAPKI_BUILD)
+	touch $@
+
+# Конверти CMS EnvelopedData профілю UAPKI (Купина-256, Dstu7624Wrap, Калина-256/256-CFB) з ключем і сертифікатом
+# її тестів: UAPKI розкриває конверти uacrypto, uacrypto — конверти UAPKI з обома KDF (…3.7 і …3.8)
+uapki-cms: $(UAPKI_BUILD)/built uapki/cms.c main.go uapki_envelope.go $(wildcard ../*/*.go)
+	$(CC) -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -I$(UAPKI_LIB)/uapki/include -o $(OUT)/uapki_cms uapki/cms.c \
+		-L$(UAPKI_BUILD)/uapki -luapki $(foreach d,uapki uapkic uapkif,-Wl,-rpath,$(abspath $(UAPKI_BUILD))/$(d))
+	go run . uapki-env-gen $(UAPKI_DATA)/test-diia.p12 $(UAPKI_DATA)/certs/diia-test-kep-7775604.cer $(OUT)/uapki_env_go.txt
+	mkdir -p $(OUT)/uapki-cms-run
+	cd $(OUT)/uapki-cms-run && $(abspath $(OUT))/uapki_cms $(abspath $(UAPKI_BUILD))/cm-pkcs12/ \
+		$(abspath $(OUT))/uapki_env_go.txt $(abspath $(OUT))/uapki_env.txt
+	go run . uapki-env-check $(UAPKI_DATA)/test-diia.p12 $(UAPKI_DATA)/certs/diia-test-kep-7775604.cer $(OUT)/uapki_env.txt
 
 clean:
 	rm -rf $(OUT) rust/target jkurwa/node_modules li0ard/node_modules

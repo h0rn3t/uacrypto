@@ -30,9 +30,9 @@
 // cryptonite do, and DecryptPKCS8PrivateKey and EncryptPKCS8PrivateKey
 // protect a PKCS#8 key with a password the same way.
 //
-// For envelopes, EncryptEnvelopedData and DecryptEnvelopedData encrypt data
-// for the holders of key agreement certificates as CMS EnvelopedData, the way
-// IIT, cryptonite and jkurwa do.
+// For envelopes, [EncryptEnvelopedData] writes CMS EnvelopedData as IIT,
+// cryptonite and jkurwa do. [EncryptEnvelopedDataKalyna] writes the UAPKI
+// Kupyna-256 and Kalyna-256/256-CFB profile. [DecryptEnvelopedData] reads both.
 //
 // Supported keys use the OID dstu4145le (1.2.804.2.1.1.1.1.3.1.1) or
 // dstu4145be (1.2.804.2.1.1.1.1.3.1.1.1.1) with one of the ten named curves,

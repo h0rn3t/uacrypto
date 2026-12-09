@@ -9,6 +9,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math/big"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/h0rn3t/uacrypto/dstu4145"
 	"github.com/h0rn3t/uacrypto/gost28147"
 	"github.com/h0rn3t/uacrypto/gost34311"
+	"github.com/h0rn3t/uacrypto/kupyna"
 )
 
 var (
@@ -135,7 +137,11 @@ func EncryptEnvelopedData(random io.Reader, content []byte, key *dstu4145.Privat
 	eci.Algorithm = pkix.AlgorithmIdentifier{Algorithm: oidGOST28147CFB, Parameters: asn1.RawValue{FullBytes: der}}
 	eci.EncryptedContent = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, Bytes: encrypted}
 
-	inner, err := asn1.Marshal(ed)
+	return ed.marshal()
+}
+
+func (ed *envelopedData) marshal() ([]byte, error) {
+	inner, err := asn1.Marshal(*ed)
 	if err != nil {
 		return nil, fmt.Errorf("pki: EnvelopedData: %w", err)
 	}
@@ -192,10 +198,6 @@ func keyAgreeRecipient(random io.Reader, key *dstu4145.PrivateKey, cert, recipie
 	if err != nil {
 		return asn1.RawValue{}, err
 	}
-	rid, err := asn1.Marshal(issuerAndSerialNumber{asn1.RawValue{FullBytes: recipient.RawIssuer}, recipient.SerialNumber})
-	if err != nil {
-		return asn1.RawValue{}, fmt.Errorf("recipient identifier: %w", err)
-	}
 	wrapAlg, err := asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: oidGOST28147Wrap, Parameters: asn1.NullRawValue})
 	if err != nil {
 		return asn1.RawValue{}, err
@@ -207,11 +209,19 @@ func keyAgreeRecipient(random io.Reader, key *dstu4145.PrivateKey, cert, recipie
 		UKM:                    ukm,
 		KeyEncryptionAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidDHCofactorGOST34311KDF, Parameters: asn1.RawValue{FullBytes: wrapAlg}},
 	}
+	return kari.marshal(recipient, wrapped)
+}
+
+func (kari *keyAgreeRecipientInfo) marshal(recipient *x509.Certificate, wrapped []byte) (asn1.RawValue, error) {
+	rid, err := asn1.Marshal(issuerAndSerialNumber{asn1.RawValue{FullBytes: recipient.RawIssuer}, recipient.SerialNumber})
+	if err != nil {
+		return asn1.RawValue{}, fmt.Errorf("recipient identifier: %w", err)
+	}
 	kari.RecipientEncryptedKeys = append(kari.RecipientEncryptedKeys, struct {
 		RID          asn1.RawValue
 		EncryptedKey []byte
 	}{asn1.RawValue{FullBytes: rid}, wrapped})
-	der, err := asn1.MarshalWithParams(kari, "tag:1")
+	der, err := asn1.MarshalWithParams(*kari, "tag:1")
 	if err != nil {
 		return asn1.RawValue{}, fmt.Errorf("KeyAgreeRecipientInfo: %w", err)
 	}
@@ -219,15 +229,16 @@ func keyAgreeRecipient(random io.Reader, key *dstu4145.PrivateKey, cert, recipie
 }
 
 // DecryptEnvelopedData decrypts a CMS EnvelopedData in a ContentInfo, in DER
-// or BER, that EncryptEnvelopedData, cryptonite, IIT or jkurwa wrote for cert,
+// or BER, that [EncryptEnvelopedData], [EncryptEnvelopedDataKalyna], cryptonite,
+// IIT, jkurwa or UAPKI wrote for cert,
 // with key, the DSTU 4145 key agreement key of cert: for IIT keys that is
 // ParsePKCS8KeyAgreementKey of the key file, or ParsePKCS8PrivateKey when the
 // file has no second key. It finds the KeyAgreeRecipientInfo of cert by issuer
 // and serial number or by subject key identifier, agrees on the key with the
 // ephemeral key in the envelope or with the sender certificate it names, which
 // is looked up in the OriginatorInfo and then in certs, unwraps the content
-// key with the DKE of cert and decrypts the content, GOST 28147-89 in CFB or
-// in gamma mode.
+// key and decrypts the content, GOST 28147-89 in CFB or in gamma mode, or
+// Kalyna-256/256-CFB.
 //
 // The envelope authenticates nobody: a sender certificate only says whose key
 // was used, and is not checked against any trust anchor. A wrapped key that
@@ -261,11 +272,20 @@ func DecryptEnvelopedData(der []byte, key *dstu4145.PrivateKey, cert *x509.Certi
 	if err != nil {
 		return nil, err
 	}
-	if !kari.KeyEncryptionAlgorithm.Algorithm.Equal(oidDHCofactorGOST34311KDF) {
+	kdf := kari.KeyEncryptionAlgorithm.Algorithm
+	kalynaKDF := kdf.Equal(oidDHCofactorKupynaKDF) || kdf.Equal(oidDHStandardKupynaKDF)
+	if !kalynaKDF && !kdf.Equal(oidDHCofactorGOST34311KDF) {
 		return nil, fmt.Errorf("pki: key agreement %v: %w", kari.KeyEncryptionAlgorithm.Algorithm, x509.ErrUnsupportedAlgorithm)
 	}
 	var wrapAlg pkix.AlgorithmIdentifier
-	if err := unmarshal(kari.KeyEncryptionAlgorithm.Parameters.FullBytes, &wrapAlg); err != nil || !wrapAlg.Algorithm.Equal(oidGOST28147Wrap) {
+	if err := unmarshal(kari.KeyEncryptionAlgorithm.Parameters.FullBytes, &wrapAlg); err != nil {
+		return nil, fmt.Errorf("pki: key wrap algorithm: %w", err)
+	}
+	if kalynaKDF {
+		if !wrapAlg.Algorithm.Equal(oidKalynaCMSWrap) || !bytes.Equal(wrapAlg.Parameters.FullBytes, asn1.NullBytes) {
+			return nil, fmt.Errorf("pki: key wrap %v: %w", wrapAlg.Algorithm, x509.ErrUnsupportedAlgorithm)
+		}
+	} else if !wrapAlg.Algorithm.Equal(oidGOST28147Wrap) {
 		return nil, fmt.Errorf("pki: key wrap %v: %w", wrapAlg.Algorithm, x509.ErrUnsupportedAlgorithm)
 	}
 	var originatorInfo struct {
@@ -285,11 +305,16 @@ func DecryptEnvelopedData(der []byte, key *dstu4145.PrivateKey, cert *x509.Certi
 	if err != nil {
 		return nil, fmt.Errorf("pki: originator: %w", err)
 	}
-	kek, err := envelopeKEK(key, sender, kari.UKM)
+	kek, err := deriveEnvelopeKEK(key, sender, kari.UKM, kdf, wrapAlg.Algorithm)
 	if err != nil {
 		return nil, err
 	}
-	cek, err := gost28147Unwrap(kek, wrapped, recipient.DKE)
+	var cek []byte
+	if kalynaKDF {
+		cek, err = unwrapKalynaCMS(kek, wrapped)
+	} else {
+		cek, err = gost28147Unwrap(kek, wrapped, recipient.DKE)
+	}
 	clear(kek)
 	if err != nil {
 		return nil, err
@@ -310,6 +335,9 @@ func DecryptEnvelopedData(der []byte, key *dstu4145.PrivateKey, cert *x509.Certi
 			}
 			encrypted = append(encrypted, chunk...)
 		}
+	}
+	if eci.Algorithm.Algorithm.Equal(oidKalyna256CFB) {
+		return decryptKalynaContent(eci.Algorithm.Parameters.FullBytes, cek, encrypted)
 	}
 	var params gost28147Params
 	if err := unmarshal(eci.Algorithm.Parameters.FullBytes, &params); err != nil {
@@ -387,30 +415,57 @@ func originatorKey(wrapper asn1.RawValue, curve *dstu4145.Curve, pool []*x509.Ce
 }
 
 // envelopeKEK returns the key encryption key that key and remote agree on
-// with ukm: GOST 34.311 with ДКЕ №1 over the x coordinate of the cofactor
-// Diffie–Hellman point, big-endian without leading zero bytes, the counter
-// 00000001 and the DER SharedInfo of GOST28147Wrap, ukm and the key length
-// of 256 bits (iso15946_generate_secretc of cryptonite).
+// with ukm under dhSinglePass-cofactorDH-gost34311kdf (see deriveEnvelopeKEK).
 func envelopeKEK(key *dstu4145.PrivateKey, remote *dstu4145.PublicKey, ukm []byte) ([]byte, error) {
-	zx, err := key.ECDH(remote)
+	return deriveEnvelopeKEK(key, remote, ukm, oidDHCofactorGOST34311KDF, oidGOST28147Wrap)
+}
+
+// deriveEnvelopeKEK returns the key encryption key that key and remote agree
+// on with ukm under kdf, for the key wrap algorithm wrap: the hash of the x
+// coordinate of the Diffie–Hellman point, the counter 00000001 and the DER
+// SharedInfo of wrap, ukm and the key length of 256 bits. For
+// dhSinglePass-cofactorDH-gost34311kdf that is GOST 34.311 with ДКЕ №1 over
+// h·d·Q, x without leading zero bytes (iso15946_generate_secretc of
+// cryptonite); for the cofactor and standard dstu7564kdf of UAPKI it is
+// Kupyna-256 over h·d·Q or d·Q, x over the full byte length of the field.
+func deriveEnvelopeKEK(key *dstu4145.PrivateKey, remote *dstu4145.PublicKey, ukm []byte, kdf, wrap asn1.ObjectIdentifier) ([]byte, error) {
+	var (
+		agree    func(*dstu4145.PublicKey) ([]byte, error)
+		h        hash.Hash
+		trimZero bool
+	)
+	switch {
+	case kdf.Equal(oidDHCofactorGOST34311KDF):
+		agree, h, trimZero = key.ECDH, gost34311.New(), true
+	case kdf.Equal(oidDHCofactorKupynaKDF):
+		agree, h = key.ECDH, kupyna.New256()
+	case kdf.Equal(oidDHStandardKupynaKDF):
+		agree, h = key.ECDHStandard, kupyna.New256()
+	default:
+		return nil, fmt.Errorf("pki: key agreement %v: %w", kdf, x509.ErrUnsupportedAlgorithm)
+	}
+	zx, err := agree(remote)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
+	defer clear(zx)
 	sharedInfo, err := asn1.Marshal(struct {
 		KeyInfo     pkix.AlgorithmIdentifier
 		EntityInfo  []byte `asn1:"optional,explicit,tag:0"`
 		SuppPubInfo []byte `asn1:"explicit,tag:2"`
-	}{pkix.AlgorithmIdentifier{Algorithm: oidGOST28147Wrap, Parameters: asn1.NullRawValue}, ukm, []byte{0, 0, 1, 0}})
+	}{pkix.AlgorithmIdentifier{Algorithm: wrap, Parameters: asn1.NullRawValue}, ukm, []byte{0, 0, 1, 0}})
 	if err != nil {
 		return nil, fmt.Errorf("pki: SharedInfo: %w", err)
 	}
-	h := gost34311.New()
-	// cryptonite drops every leading zero byte; jkurwa drops one, which
-	// differs only when the two top bytes of x are zero.
-	h.Write(bytes.TrimLeft(zx, "\x00"))
+	if trimZero {
+		// cryptonite drops every leading zero byte; jkurwa drops one, which
+		// differs only when the two top bytes of x are zero.
+		h.Write(bytes.TrimLeft(zx, "\x00"))
+	} else {
+		h.Write(zx)
+	}
 	h.Write([]byte{0, 0, 0, 1})
 	h.Write(sharedInfo)
-	clear(zx)
 	return h.Sum(nil), nil
 }
 

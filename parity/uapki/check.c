@@ -6,7 +6,8 @@
  *	check cases.txt uapki_sigs.txt
  *
  * It checks GOST 34.311, Kupyna, GOST 28147 (block, CFB, MAC 32 and 64 bits),
- * Kalyna and DSTU 4145 against the case lines of parity gen, and signs the
+ * Kalyna, DSTU 4145 and its Diffie-Hellman with and without the cofactor
+ * against the case lines of parity gen, and signs the
  * same hashes with the same keys; the signature lines it writes go to
  * parity verify.
  *
@@ -304,6 +305,39 @@ static int check_signature(char **f, FILE *out)
     return 1;
 }
 
+/* check_ecdh checks A <curve> <index> <d> <Q> <x of h·d·Q> <x of d·Q>; ec_dh
+ * takes d and the coordinates big-endian, as UAPKI's private-key.c passes
+ * them, and returns x big-endian. */
+static void check_ecdh(char **f)
+{
+    char at[32];
+    int id = atoi(f[1]);
+    snprintf(at, sizeof at, "curve %s #%s", f[1], f[2]);
+    EcCtx *ctx = ec_alloc_default((EcParamsId)(EC_PARAMS_ID_DSTU4145_M163_PB + id));
+    if (ctx == NULL) {
+        fprintf(stderr, "uapki: no curve %d\n", id);
+        exit(1);
+    }
+    ByteArray *d = hex(f[3]), *q = hex_le(f[4], strlen(f[4]) / 2), *qx = NULL, *qy = NULL;
+    must(dstu4145_decompress_pubkey(ctx, q, &qx, &qy), "dstu4145_decompress_pubkey");
+    must(ba_swap(qx), "ba_swap");
+    must(ba_swap(qy), "ba_swap");
+    static const char *names[] = {"dstu4145 ECDH with cofactor", "dstu4145 ECDH without cofactor"};
+    for (int i = 0; i < 2; i++) {
+        ByteArray *zx = NULL, *zy = NULL, *want = hex(f[5 + i]);
+        must(ec_dh(ctx, i == 0, d, qx, qy, &zx, &zy), "ec_dh");
+        check(names[i], equal(zx, want), at);
+        ba_free(zx);
+        ba_free(zy);
+        ba_free(want);
+    }
+    ba_free(qx);
+    ba_free(qy);
+    ba_free(q);
+    ba_free_private(d);
+    ec_free(ctx);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) {
@@ -341,6 +375,9 @@ int main(int argc, char **argv)
             break;
         case 'K':
             check_kalyna(f, line);
+            break;
+        case 'A':
+            check_ecdh(f);
             break;
         case 'S':
             if (!check_signature(f, out)) {
