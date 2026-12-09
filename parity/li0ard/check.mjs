@@ -1,5 +1,8 @@
 // Cross-checks the uacrypto cases against @li0ard/dstu, DSTU algorithms in
-// pure TypeScript (Kupyna, Kalyna, DSTU 4145; no GOST 34.311 or GOST 28147).
+// pure TypeScript: Kupyna, Kalyna, DSTU 4145, GOST 34.311 and GOST 28147,
+// the latter two under DKE No 1. li0ard keeps GOST 28147 in the dstu9311
+// module: DSTU GOST 28147:2009 lapsed on 2025-12-01, replaced by DSTU 9311:2024,
+// which UkrNDNC adopted in Ukrainian (order No 339 of 2024-12-30).
 //
 //	bun check.mjs cases.txt li0ard_sigs.txt
 //
@@ -8,6 +11,7 @@
 // the hash as little-endian, so it is reversed on the way in.
 import { readFileSync, writeFileSync } from "node:fs";
 import {
+  cfb, cmac, Dstu9311, gost3431195,
   dstu163, dstu167, dstu173, dstu179, dstu191, dstu233, dstu257, dstu307, dstu367, dstu431,
   Kalyna128, Kalyna128_256, Kalyna256, Kalyna256_512, Kalyna512,
   kupyna256, kupyna384, kupyna512,
@@ -30,15 +34,44 @@ function check(what, ok, detail) {
 }
 
 const out = [];
+let emptyGost = 0;
+let emptyMac = 0;
 for (const line of readFileSync(process.argv[2], "utf8").split("\n")) {
   const f = line.split(" ");
   const at = line.slice(0, 60);
   switch (f[0]) {
     case "H": {
       const msg = hex(f[1]);
+      // li0ard hashes no padding block for the empty message, as gost89
+      // does; uacrypto, cryptonite and UAPKI hash a zero block.
+      if (msg.length === 0) emptyGost++;
+      else check("gost34311", str(gost3431195(msg)) === f[2], at);
       check("kupyna256", str(kupyna256(msg)) === f[3], at);
       check("kupyna384", str(kupyna384(msg)) === f[4], at);
       check("kupyna512", str(kupyna512(msg)) === f[5], at);
+      break;
+    }
+    case "C": {
+      const block = new Dstu9311(hex(f[1]));
+      check("gost28147 encrypt", str(block.encrypt(hex(f[2]))) === f[3], at);
+      check("gost28147 decrypt", str(block.decrypt(hex(f[3]))) === f[2], at);
+      break;
+    }
+    case "G": {
+      // GOST 28147 modes: key iv msg cfb mac32 mac64
+      const block = new Dstu9311(hex(f[1]));
+      const msg = hex(f[3]);
+      const mode = cfb(block, hex(f[2]));
+      check("gost28147 cfb encrypt", str(mode.encrypt(msg)) === f[4], at);
+      check("gost28147 cfb decrypt", str(mode.decrypt(hex(f[4]))) === f[3], at);
+      // li0ard MACs the empty message as one zero block; uacrypto and UAPKI
+      // give the all-zero MAC.
+      if (msg.length === 0) {
+        emptyMac++;
+        break;
+      }
+      check("gost28147 mac 32", str(cmac(block, 4).compute(msg)) === f[5], at);
+      check("gost28147 mac 64", str(cmac(block, 8).compute(msg)) === f[6], at);
       break;
     }
     case "K": {
@@ -80,4 +113,6 @@ for (const [what, [ok, bad]] of [...stats].sort()) {
   console.log(`li0ard   ${what.padEnd(32)} ${String(ok).padStart(4)} ok ${bad} mismatch`);
   failed ||= bad > 0;
 }
+console.log(`li0ard   skipped ${emptyGost} empty-message GOST 34.311 cases: li0ard hashes no padding block`);
+console.log(`li0ard   skipped ${emptyMac} empty-message GOST 28147 MAC cases: li0ard MACs a zero block`);
 process.exit(failed ? 1 : 0);

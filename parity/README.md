@@ -19,7 +19,7 @@ make
 | [`jkurwa/envelope.mjs`](jkurwa/envelope.mjs) | конверти CMS EnvelopedData у обидва боки з `jkurwa` |
 | [`jkurwa/check.mjs`](jkurwa/check.mjs) | [`jkurwa`](https://github.com/dstucrypt/jkurwa) 1.22.9 (ДСТУ 4145) і [`gost89`](https://github.com/dstucrypt/gost89) 0.1.12 (ГОСТ 34.311, ГОСТ 28147: блок, CFB, імітовставка 32 і 64 біти) |
 | [`cryptodstu/main.go`](cryptodstu/main.go) | [`crypto-dstu`](https://github.com/amaneshi/crypto-dstu) на коміті `d16ff7a` (ГОСТ 34.311, Купина, ГОСТ 28147: блок і CFB, Калина, ДСТУ 4145); окремий модуль, щоб основний лишався без залежностей |
-| [`li0ard/check.mjs`](li0ard/check.mjs) | [`@li0ard/dstu`](https://github.com/li0ard/dstu) 0.2.0 (Купина, Калина, ДСТУ 4145) |
+| [`li0ard/check.mjs`](li0ard/check.mjs) | [`@li0ard/dstu`](https://github.com/li0ard/dstu) 0.2.0 (ГОСТ 34.311, Купина, ГОСТ 28147: блок, CFB, імітовставка 32 і 64 біти, Калина, ДСТУ 4145). ГОСТ 28147 там — модуль `dstu9311`: ДСТУ ГОСТ 28147:2009 (російською) втратив чинність 01.12.2025, а на заміну УкрНДНЦ прийняв українською ДСТУ 9311:2024 (наказ від 30.12.2024 № 339) |
 | [`uapki/check.c`](uapki/check.c) | `uapkic` сертифікованої [UAPKI](https://github.com/specinfo-ua/UAPKI) (`make uapki`) |
 | [`rust/src/main.rs`](rust/src/main.rs) | `ua-cryptography-*` (зокрема `dstu7624` для Калини і `pki` для CMS), RustCrypto `kupyna`, `structured-dstu4145` |
 | [`iit/`](iit) | бібліотека ІІТ «Користувач ЦСК» (EU Sign) через `dlopen`, окремий модуль із cgo |
@@ -76,7 +76,7 @@ uacrypto. Потрібні `curl`, `cmake` і `cc`. `dstu4145_sign` бере л�
 - **ГОСТ 34.311 порожнього повідомлення.** Заключний етап стандарту (`H := f(H, M')`) безумовний:
   uacrypto, як сертифіковані cryptonite й UAPKI і `crypto-dstu`, гешує нульовий блок доповнення й для
   порожнього повідомлення (`5df74e64…`). `ua-cryptography-gost`, `ua-cryptography-pki`, `structured-dstu4145`
-  і `gost89` цей крок пропускають (`da37bdf4…`), тож у звірці з ними порожні повідомлення ГОСТ 34.311 і CMS над
+  `gost89` і `@li0ard/dstu` цей крок пропускають (`da37bdf4…`), тож у звірці з ними порожні повідомлення ГОСТ 34.311 і CMS над
   порожнім вмістом з ГОСТ 34.311 пропускаються. ІІТ порожнього повідомлення не гешує зовсім.
 - **`crypto-dstu`** читає геш, який йому дають, як big-endian, тож звірка подає геш розвернутим, а підпис
   передає як числа `r`, `s`.
@@ -88,6 +88,8 @@ uacrypto. Потрібні `curl`, `cmake` і `cc`. `dstu4145_sign` бере л�
   блоком і дописаним нульовим блоком; uacrypto, як cryptonite (`gost28147_final_mac`), — над одним блоком. Звірка
   такі випадки пропускає; на решті довжин, зокрема порожньому повідомленні й неповних блоках, MAC збігається.
   Гамування (`gost28147.NewCTR`) у `gost89` немає.
+- **Імітовставку ГОСТ 28147 порожнього повідомлення** `@li0ard/dstu` рахує над нульовим блоком доповнення;
+  uacrypto, як cryptonite й UAPKI, дає нульову імітовставку. Звірка цей випадок пропускає.
 - **`jkurwa`** має лише 3 з 10 кривих ДСТУ 4145 (191, 257 і 431 біт), решту випадків підписів звірка
   пропускає. Нульовий геш, який ДСТУ 4145 замінює на 1, `jkurwa` не підписує («Pass non zero value»)
   і відхиляє правильний підпис такого гешу, тож ці випадки теж пропускаються.
