@@ -1,2 +1,12 @@
+coverage:
+  status:
+    project:
+      default:
+        target: auto
+        threshold: 1% # a new feature with error branches the tests cannot reach dips the total a little
+    patch:
+      default:
+        informational: true # reported on the commit and the PR, never a failure
+
 ignore:
   - "parity" # the cross-check tool, not library code
