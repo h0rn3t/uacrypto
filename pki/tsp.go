@@ -67,7 +67,7 @@ func VerifyTimeStamp(token, data []byte) (*TimeStamp, error) {
 // verifyTimeStamp is VerifyTimeStamp that also returns the nonce of the
 // token and looks the TSA certificate up in certs when the token lacks it.
 func verifyTimeStamp(token, data []byte, certs []*x509.Certificate) (*TimeStamp, *big.Int, error) {
-	contentType, content, signers, err := verifySignedData(token, nil, certs)
+	contentType, content, signers, err := verifySignedData(token, nil, nil, certs)
 	if errors.Is(err, ErrCertificateNotFound) {
 		// %v: the TSA certificate missing is not the certificate of the
 		// signature that carries the token missing

@@ -135,15 +135,44 @@ func (sd *signedData) marshal() ([]byte, error) {
 // SigningCertificate or SigningCertificateV2 is present, its first reference must match the certificate used to verify the
 // signature, including its issuer and serial number when specified.
 func VerifySignedData(der, detached []byte, certs []*x509.Certificate) (content []byte, signers []Signer, err error) {
+	return verifyIITSignedData(der, detached, nil, certs)
+}
+
+// VerifySignedDataDigest verifies a CMS SignedData that carries no content
+// against the digest of that content, as VerifyHash of the IIT library does,
+// for content too large to pass whole or kept elsewhere. It checks what
+// VerifySignedData checks, with the same errors, and returns the signers in
+// SignerInfo order; a SignedData that carries its content is an error.
+//
+// The digest is compared with the messageDigest attribute as it is, and a
+// signer without signed attributes must have signed the digest itself. The
+// signature proves only that the signer signed this digest: compute it from
+// the content you hold. For a signature that other verifiers accept over the
+// content, the digest is in the digest algorithm of the signature: GOST 34.311
+// with the DKE of the signer's key, or Kupyna. A signing tool given another
+// digest of the same length, such as SHA-256, signs it under DSTU 4145 with
+// GOST 34.311 all the same: such a signature verifies here with that digest,
+// and not over the content.
+func VerifySignedDataDigest(der, digest []byte, certs []*x509.Certificate) ([]Signer, error) {
+	if len(digest) == 0 {
+		return nil, errors.New("pki: VerifySignedDataDigest of an empty digest")
+	}
+	_, signers, err := verifyIITSignedData(der, nil, digest, certs)
+	return signers, err
+}
+
+// verifyIITSignedData is verifySignedData of the BER forms the IIT library reads.
+func verifyIITSignedData(der, detached, digest []byte, certs []*x509.Certificate) ([]byte, []Signer, error) {
 	if err := checkIITForms(der); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
-	_, content, signers, err = verifySignedData(der, detached, certs)
+	_, content, signers, err := verifySignedData(der, detached, digest, certs)
 	return content, signers, err
 }
 
-// verifySignedData is VerifySignedData that also returns the content type.
-func verifySignedData(der, detached []byte, certs []*x509.Certificate) (asn1.ObjectIdentifier, []byte, []Signer, error) {
+// verifySignedData is VerifySignedData that also returns the content type. A
+// non-nil digest stands for the detached content, as in VerifySignedDataDigest.
+func verifySignedData(der, detached, digest []byte, certs []*x509.Certificate) (asn1.ObjectIdentifier, []byte, []Signer, error) {
 	sd, err := parseSignedData(der)
 	if err != nil {
 		return nil, nil, nil, err
@@ -162,9 +191,9 @@ func verifySignedData(der, detached []byte, certs []*x509.Certificate) (asn1.Obj
 	var content []byte
 	attached := encap.Content.FullBytes != nil
 	switch {
-	case attached && detached != nil:
-		return nil, nil, nil, errors.New("pki: SignedData carries its content, but detached content was given")
-	case !attached && detached == nil:
+	case attached && (detached != nil || digest != nil):
+		return nil, nil, nil, errors.New("pki: SignedData carries its content, but detached content or its digest was given")
+	case !attached && detached == nil && digest == nil:
 		return nil, nil, nil, errors.New("pki: SignedData carries no content and no detached content was given")
 	case attached:
 		if err := unmarshal(encap.Content.Bytes, &content); err != nil {
@@ -194,7 +223,7 @@ func verifySignedData(der, detached []byte, certs []*x509.Certificate) (asn1.Obj
 			if !match(cert) {
 				continue
 			}
-			if signer, err = verifySignerInfo(si, encap.Type, content, cert, pool); !errors.Is(err, ErrInvalidSignature) {
+			if signer, err = verifySignerInfo(si, encap.Type, content, digest, cert, pool); !errors.Is(err, ErrInvalidSignature) {
 				break
 			}
 		}
@@ -272,7 +301,7 @@ func certificateMatcher(id asn1.RawValue) (func(*x509.Certificate) bool, error) 
 // content, the signature over the attributes, or over the content when there
 // are none, the signature time-stamp and the CAdES-X Long validation data
 // when there are, with the issuers taken from pool.
-func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content []byte, cert *x509.Certificate, pool []*x509.Certificate) (Signer, error) {
+func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content, contentDigest []byte, cert *x509.Certificate, pool []*x509.Certificate) (Signer, error) {
 	signer := Signer{Certificate: cert}
 	key, err := ParsePublicKey(cert.RawSubjectPublicKeyInfo)
 	if err != nil {
@@ -286,19 +315,22 @@ func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content 
 	if err != nil {
 		return signer, err
 	}
-
-	signed := content
-	if si.SignedAttrs.FullBytes != nil {
-		// the signature covers the attributes with their universal SET tag (RFC 5652, 5.4)
-		signed = append([]byte{0x31}, si.SignedAttrs.FullBytes[1:]...)
+	if contentDigest == nil {
 		h.Write(content)
-		if signer.SigningTime, err = checkSignedAttrs(signed, contentType, h.Sum(nil), cert); err != nil {
-			return signer, err
-		}
+		contentDigest = h.Sum(nil)
 		h.Reset()
 	}
-	h.Write(signed)
-	digest := h.Sum(nil)
+
+	digest := contentDigest
+	if si.SignedAttrs.FullBytes != nil {
+		// the signature covers the attributes with their universal SET tag (RFC 5652, 5.4)
+		signed := append([]byte{0x31}, si.SignedAttrs.FullBytes[1:]...)
+		if signer.SigningTime, err = checkSignedAttrs(signed, contentType, contentDigest, cert); err != nil {
+			return signer, err
+		}
+		h.Write(signed)
+		digest = h.Sum(nil)
+	}
 
 	// IIT writes r||s itself; the Bouncy Castle JCA wraps it in a DER OCTET STRING
 	var inner []byte

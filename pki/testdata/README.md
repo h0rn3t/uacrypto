@@ -153,3 +153,15 @@ SHA-256:
 Конверти UAPKI з тими самими параметрами, але новими випадковими ключами, створює й звіряє
 `make -C parity uapki-cms`: UAPKI розкриває конверти `EncryptEnvelopedDataKalyna`, а uacrypto — конверти UAPKI
 з обома KDF.
+
+`uapki-sign-hash-sha256.p7s` — підпис чужого гешу: створено 2026-12-11 методом `SIGN` UAPKI того самого коміту
+ключем підпису `5BC6C06E…4513315C` з `uapki-test-diia.p12` (як у `test/data/sign-pkcs12-memory.json` UAPKI).
+Параметри: CAdES-BES, відокремлений, `signAlgo` ДСТУ 4145 + ГОСТ 34.311 (`1.2.804.2.1.1.1.1.3.1.1`),
+`includeCert`, `includeTime`, а в `dataTbs` з `isDigest: true` — SHA-256 файла «Test\r\n»
+(`7dd91e07…8f3b0b0f`) замість його гешу ГОСТ 34.311. Тож `digestAlgorithm` — ГОСТ 34.311, а `messageDigest` —
+SHA-256. Метод `VERIFY` UAPKI дає `TOTAL-VALID` з цим гешем (`isDigest: true`) і `statusMessageDigest: INVALID`
+з самим файлом. У підписі — сертифікат `library/test/data/certs/diia-test-sign-7775603.cer` UAPKI без змін.
+
+```text
+6007deddc82b8168e5c9550ea24acfe59f2b83fd3fd1c19566a13a47cd708093  uapki-sign-hash-sha256.p7s
+```

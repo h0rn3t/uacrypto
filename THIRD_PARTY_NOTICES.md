@@ -83,7 +83,9 @@ SOFTWARE.
 
 `pki/testdata/uapki-test-diia.p12` and `pki/testdata/uapki-test-diia-encryption.cer` are
 `library/test/data/test-diia.p12` and `library/test/data/certs/diia-test-kep-7775604.cer` of UAPKI
-(<https://github.com/specinfo-ua/UAPKI>, commit `1996c0fe56dbbc69f5b00d67784a5bc3033b57fe`), unchanged,
+(<https://github.com/specinfo-ua/UAPKI>, commit `1996c0fe56dbbc69f5b00d67784a5bc3033b57fe`), unchanged;
+`pki/testdata/uapki-sign-hash-sha256.p7s` carries `library/test/data/certs/diia-test-sign-7775603.cer`
+unchanged and a signature UAPKI made with the key of `test-diia.p12`. They are distributed
 under this license:
 
 ```text

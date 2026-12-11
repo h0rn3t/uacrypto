@@ -3,6 +3,7 @@ package pki_test
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -341,6 +342,77 @@ func TestVerifySignedDataRejects(t *testing.T) {
 			}
 			if got := errors.Is(err, pki.ErrInvalidSignature); got != tt.wantInvalid {
 				t.Errorf("VerifySignedData(%s) error = %v, ErrInvalidSignature %v, want %v", tt.name, err, got, tt.wantInvalid)
+			}
+		})
+	}
+}
+
+func TestVerifySignedDataDigest(t *testing.T) {
+	asics := readTestdata(t, "czo-test-asics-bes-gost.asics")
+	czoDigest := gost34311.Sum(entry(t, asics, "test.txt"))
+	// UAPKI signed the SHA-256 digest of content as a GOST 34.311 one (SIGN with isDigest)
+	uapki := readTestdata(t, "uapki-sign-hash-sha256.p7s")
+	content := []byte("Test\r\n")
+	sha := sha256.Sum256(content)
+	gost := gost34311.Sum(content)
+	tests := []struct {
+		name        string
+		der, digest []byte
+		wantSigner  string // common name
+	}{
+		{"ЦЗО ASiC-S", entry(t, asics, "META-INF/signature.p7s"), czoDigest[:], "ТЕСТ Тестовий Тест Тестович"},
+		{"UAPKI SHA-256 as GOST 34.311", uapki, sha[:], "ДП ДІЯ (Тестування)"},
+		{"without signed attributes", newTestSigner(t).signedData(t, content, cmsOptions{detached: true, noAttrs: true}), gost[:], "uacrypto test"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signers, err := pki.VerifySignedDataDigest(tt.der, tt.digest, nil)
+			if err != nil {
+				t.Fatalf("VerifySignedDataDigest(%s) error = %v", tt.name, err)
+			}
+			var got []string
+			for _, s := range signers {
+				got = append(got, s.Certificate.Subject.CommonName)
+			}
+			if !slices.Equal(got, []string{tt.wantSigner}) {
+				t.Errorf("VerifySignedDataDigest(%s) signers = %q, want %q", tt.name, got, tt.wantSigner)
+			}
+		})
+	}
+
+	// the SHA-256 in messageDigest is no GOST 34.311 digest of the content
+	if _, _, err := pki.VerifySignedData(uapki, content, nil); !errors.Is(err, pki.ErrInvalidSignature) {
+		t.Errorf("VerifySignedData(uapki-sign-hash-sha256.p7s, %q) error = %v, want ErrInvalidSignature", content, err)
+	}
+}
+
+func TestVerifySignedDataDigestRejects(t *testing.T) {
+	asics := readTestdata(t, "czo-test-asics-bes-gost.asics")
+	detached := entry(t, asics, "META-INF/signature.p7s")
+	digest := gost34311.Sum(entry(t, asics, "test.txt"))
+	other := digest
+	other[len(other)-1] ^= 1
+	content := []byte("Test\r\n")
+	gost := gost34311.Sum(content)
+	tests := []struct {
+		name        string
+		der, digest []byte
+		wantInvalid bool // the error is ErrInvalidSignature
+	}{
+		{"other digest", detached, other[:], true},
+		{"attached content", newTestSigner(t).signedData(t, content, cmsOptions{}), gost[:], false},
+		{"no digest", detached, nil, false},
+		{"empty digest", detached, []byte{}, false},
+		{"not DER", []byte{0x30, 0x80, 0, 0}, digest[:], false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := pki.VerifySignedDataDigest(tt.der, tt.digest, nil)
+			if err == nil {
+				t.Fatalf("VerifySignedDataDigest(%s) error = nil, want error", tt.name)
+			}
+			if got := errors.Is(err, pki.ErrInvalidSignature); got != tt.wantInvalid {
+				t.Errorf("VerifySignedDataDigest(%s) error = %v, ErrInvalidSignature %v, want %v", tt.name, err, got, tt.wantInvalid)
 			}
 		})
 	}
