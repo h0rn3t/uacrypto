@@ -6,13 +6,17 @@ import (
 )
 
 // NewMAC returns the DSTU 7564 MAC ("код автентифікації повідомлення") under
-// key as a hash.Hash of size bytes, 32, 48 or 64: Kupyna of
+// key as a hash.Hash of size bytes, 32, 48 or 64. The key is size bytes long,
+// as DSTU 7564:2014 В.3 requires. The MAC is Kupyna of
 // PAD(K) || PAD(M) || ~K, where PAD is the Kupyna padding of the key and of the
 // message on their own and ~K is the key with every bit inverted, as the
 // certified cryptonite library computes it.
 func NewMAC(key []byte, size int) (hash.Hash, error) {
 	if size != Size256 && size != Size384 && size != Size512 {
 		return nil, fmt.Errorf("kupyna: MAC size %d, want %d, %d or %d", size, Size256, Size384, Size512)
+	}
+	if len(key) != size {
+		return nil, fmt.Errorf("kupyna: MAC key of %d bytes, want %d", len(key), size)
 	}
 	d := newDigest(size)
 	_, _ = d.Write(key) // digest.Write never fails

@@ -63,19 +63,18 @@ func newHash(size int) hash.Hash {
 	}
 }
 
-// The vector of test_dstu7564_hmac in cryptonite's utest_dstu7564.c
-// (BSD-2-Clause, see THIRD_PARTY_NOTICES.md).
+// The Kupyna-256(КАП) example of DSTU 7564:2014 В.5, written in two pieces.
 func TestMAC(t *testing.T) {
-	key, _ := hex.DecodeString("707172737475767778797a7b7c7d7e7f80818283")
-	want := "ac9b3027afaa041cb623b098d51200801432290afa30311d11b2450f3d95d98a"
+	key, msg := descending(Size256), sequence(31)
+	want := "b60594d56fa79ba210314c72c2495087ccd0a99fc04acfe2a39ef669925d98ee"
 	m, err := NewMAC(key, Size256)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = m.Write([]byte("Hello "))
-	_, _ = m.Write([]byte("World"))
+	_, _ = m.Write(msg[:7])
+	_, _ = m.Write(msg[7:])
 	if got := hex.EncodeToString(m.Sum(nil)); got != want {
-		t.Errorf("MAC(%x, %q) = %s, want %s", key, "Hello World", got, want)
+		t.Errorf("MAC(%x, %x) = %s, want %s", key, msg, got, want)
 	}
 	if got := hex.EncodeToString(m.Sum(nil)); got != want {
 		t.Errorf("second Sum = %s, want %s: Sum must not change the state", got, want)
@@ -84,13 +83,20 @@ func TestMAC(t *testing.T) {
 		t.Errorf("Size(), BlockSize() = %d, %d, want %d, 64", m.Size(), m.BlockSize(), Size256)
 	}
 	m.Reset()
-	_, _ = m.Write([]byte("Hello World"))
+	_, _ = m.Write(msg)
 	if got := hex.EncodeToString(m.Sum(nil)); got != want {
 		t.Errorf("MAC after Reset = %s, want %s", got, want)
 	}
 	for _, size := range []int{0, 16, 33} {
-		if _, err := NewMAC(key, size); err == nil {
+		if _, err := NewMAC(sequence(size), size); err == nil {
 			t.Errorf("NewMAC(size %d) error = nil, want an error", size)
+		}
+	}
+	// В.3: the key is as long as the MAC. cryptonite also takes other lengths,
+	// as in its test_dstu7564_hmac with a 20-byte key.
+	for _, n := range []int{0, 20, 31, 33, 64} {
+		if _, err := NewMAC(sequence(n), Size256); err == nil {
+			t.Errorf("NewMAC(%d-byte key, %d) error = nil, want an error", n, Size256)
 		}
 	}
 }

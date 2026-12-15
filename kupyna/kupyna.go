@@ -128,8 +128,8 @@ func padding(n uint64, bs int) []byte {
 	zeros := (bs - int((n+1+12)%uint64(bs))) % bs //nolint:gosec // G115: the remainder is below bs
 	tail := make([]byte, 1+zeros, 1+zeros+12)
 	tail[0] = 0x80
-	tail = binary.LittleEndian.AppendUint64(tail, n*8)
-	return append(tail, 0, 0, 0, 0)
+	tail = binary.LittleEndian.AppendUint64(tail, n<<3)
+	return binary.LittleEndian.AppendUint32(tail, uint32(n>>61))
 }
 
 // block is the compression function: state ⊕ P(state ⊕ m) ⊕ Q(m).
