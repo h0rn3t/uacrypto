@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	json "encoding/json/v2"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/h0rn3t/uacrypto/kalyna"
@@ -194,16 +196,21 @@ func TestStandardXTS(t *testing.T) {
 	}
 }
 
+// The examples wrap a key of whole blocks as KW and any other key as KW-p.
 func TestStandardWrap(t *testing.T) {
 	for _, e := range examples(t, "kw_data") {
 		b := newBlock(t, e.BlockSize, e.Key)
-		got, err := kalyna.Wrap(b, e.Data)
-		if err != nil || !bytes.Equal(got, e.Want) {
-			t.Errorf("Wrap(key %x, %d bytes) = %x, %v; want %x", e.Key, len(e.Data), got, err, e.Want)
+		wrap, unwrap := kalyna.WrapKW, kalyna.UnwrapKW
+		if len(e.Data)%e.BlockSize != 0 {
+			wrap, unwrap = kalyna.WrapPadded, kalyna.UnwrapPadded
 		}
-		back, err := kalyna.Unwrap(b, e.Want)
+		got, err := wrap(b, e.Data)
+		if err != nil || !bytes.Equal(got, e.Want) {
+			t.Errorf("WrapKW(key %x, %d bytes) = %x, %v; want %x", e.Key, len(e.Data), got, err, e.Want)
+		}
+		back, err := unwrap(b, e.Want)
 		if err != nil || !bytes.Equal(back, e.Data) {
-			t.Errorf("Unwrap(key %x, %x) = %x, %v; want %x", e.Key, e.Want, back, err, e.Data)
+			t.Errorf("UnwrapKW(key %x, %x) = %x, %v; want %x", e.Key, e.Want, back, err, e.Data)
 		}
 	}
 }
@@ -242,5 +249,126 @@ func TestStandardGCM(t *testing.T) {
 		if err != nil || !bytes.Equal(back, e.PlainData) {
 			t.Errorf("GCM Open(key %x, %x) = %x, %v; want %x", e.Key, want, back, err, e.PlainData)
 		}
+	}
+}
+
+// TestUAPKIModes checks the cases the examples of the standard leave out
+// (partial blocks in GCM and CCM, CCM without associated data, the counter
+// carry out of the low half, a KW-p key whose length ends a block) against
+// testdata/uapki_modes.txt, written by parity/uapki/kalyna_modes.c with the
+// certified UAPKI at commit 1996c0f (UAPKI_REV of parity/Makefile) on
+// 2026-12-15. The key of every line is 00 01 02 ... kwp lines are KW-p
+// as 15.4 pads the key; kwp-uapki lines are what UAPKI, and uacrypto up to
+// v0.0.17, write for the same key, which UnwrapPadded reads too.
+func TestUAPKIModes(t *testing.T) {
+	raw, err := os.ReadFile("testdata/uapki_modes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := make(map[string]int)
+	for line := range strings.Lines(string(raw)) {
+		f := strings.Fields(line)
+		if len(f) < 3 {
+			t.Fatalf("incomplete vector %q", line)
+		}
+		counts[f[0]]++
+		num := func(i int) int {
+			n, err := strconv.Atoi(f[i])
+			if err != nil {
+				t.Fatalf("%q: %v", line, err)
+			}
+			return n
+		}
+		data := func(i int) []byte {
+			if f[i] == "-" {
+				return nil
+			}
+			b, err := hex.DecodeString(f[i])
+			if err != nil {
+				t.Fatalf("%q: %v", line, err)
+			}
+			return b
+		}
+		b := newBlock(t, num(1), sequence(0, num(2)))
+		switch f[0] {
+		case "gcm":
+			nonce, aad, pt, want := data(4), data(5), data(6), data(7)
+			g, err := kalyna.NewGCM(b, num(3))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := g.Seal(nonce, pt, aad)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("GCM-%d/%d Seal(nonce %x, %d bytes, %d bytes AAD) = %x, %v; want %x", 8*num(1), 8*num(2), nonce, len(pt), len(aad), got, err, want)
+			}
+			if back, err := g.Open(nonce, want, aad); err != nil || !bytes.Equal(back, pt) {
+				t.Errorf("GCM-%d/%d Open(nonce %x, %x) = %x, %v; want %x", 8*num(1), 8*num(2), nonce, want, back, err, pt)
+			}
+			// GCM encrypts with the counter mode of NewCTR.
+			s, err := kalyna.NewCTR(b, nonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ct := make([]byte, len(pt))
+			s.XORKeyStream(ct, pt)
+			if !bytes.Equal(ct, want[:len(pt)]) {
+				t.Errorf("CTR-%d/%d(iv %x, %d bytes) = %x, want %x", 8*num(1), 8*num(2), nonce, len(pt), ct, want[:len(pt)])
+			}
+		case "ccm":
+			nonce, aad, pt, want := data(5), data(6), data(7), data(8)
+			c, err := kalyna.NewCCM(b, num(3), num(4))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := c.Seal(nonce, pt, aad)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("CCM-%d/%d Seal(Nb %d, %d bytes, %d bytes AAD) = %x, %v; want %x", 8*num(1), 8*num(2), num(3), len(pt), len(aad), got, err, want)
+			}
+			if back, err := c.Open(nonce, want, aad); err != nil || !bytes.Equal(back, pt) {
+				t.Errorf("CCM-%d/%d Open(Nb %d, %x) = %x, %v; want %x", 8*num(1), 8*num(2), num(3), want, back, err, pt)
+			}
+		case "kw", "kwp":
+			wrap, unwrap := kalyna.WrapKW, kalyna.UnwrapKW
+			if f[0] == "kwp" {
+				wrap, unwrap = kalyna.WrapPadded, kalyna.UnwrapPadded
+			}
+			key, want := data(3), data(4)
+			got, err := wrap(b, key)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%s-%d/%d wrap(%d bytes) = %x, %v; want %x", f[0], 8*num(1), 8*num(2), len(key), got, err, want)
+			}
+			if back, err := unwrap(b, want); err != nil || !bytes.Equal(back, key) {
+				t.Errorf("%s-%d/%d unwrap(%x) = %x, %v; want %x", f[0], 8*num(1), 8*num(2), want, back, err, key)
+			}
+		case "kwp-uapki":
+			checkNativeKW(t, b, data(3), data(4))
+		default:
+			t.Fatalf("unknown line %q", line)
+		}
+	}
+	for mode, want := range map[string]int{"gcm": 25, "ccm": 25, "kw": 15, "kwp": 15, "kwp-uapki": 15} {
+		if counts[mode] != want {
+			t.Errorf("%s: got %d vectors, want %d", mode, counts[mode], want)
+		}
+	}
+}
+
+func checkNativeKW(t *testing.T, b cipher.Block, key, wrapped []byte) {
+	t.Helper()
+	// Native UAPKI omits a full padding block only at this boundary.
+	canonical, err := kalyna.WrapPadded(b, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := b.BlockSize()
+	if len(key)%n == n/2 {
+		if len(canonical) != len(wrapped)+n {
+			t.Errorf("KW-p: got %d bytes, want %d", len(canonical), len(wrapped)+n)
+		}
+	} else if !bytes.Equal(canonical, wrapped) {
+		t.Errorf("KW-p: got %x, want native UAPKI %x", canonical, wrapped)
+	}
+	if back, err := kalyna.UnwrapPadded(b, wrapped); err != nil || !bytes.Equal(back, key) {
+		t.Errorf("KW-p-%d (%d bytes) UnwrapPadded(UAPKI %x) = %x, %v; want %x", 8*b.BlockSize(), len(key), wrapped, back, err, key)
 	}
 }

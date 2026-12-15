@@ -1,9 +1,15 @@
 // Package kalyna implements the Kalyna block cipher of DSTU 7624:2014
 // (128-, 256- and 512-bit blocks) and its modes: counter ([NewCTR]), cipher
 // feedback ([NewCFB]), the MACs [CMAC] and [GMAC], [GCM], [CCM], [XTS] and key
-// wrapping ([Wrap]). Every mode reproduces the examples of the standard as the
-// certified cryptonite library tests them, partial blocks included, and CFB
-// and CMAC agree with the IIT library on every length.
+// wrapping, KW ([WrapKW]) and KW-p ([WrapPadded]). For existing records,
+// select [UnwrapKW] for whole-block keys and [UnwrapPadded] for other keys.
+// The latter also handles the missing final padding block in UAPKI and
+// uacrypto through v0.0.17.
+//
+// Bit-length APIs use MSB-first packing within each byte, as in Annex В.
+// [NewCFBBits] selects a feedback segment in bits. [CMACBits], [GMACBits],
+// [WrapPaddedBits], [UnwrapPaddedBits] and [XORKeyStreamBits] accept
+// non-byte-aligned inputs.
 //
 // DSTU 7624 OFB and CBC are the OFB and CBC of crypto/cipher over a Kalyna
 // block; CBC leaves the padding to the caller, and the standard's examples pad
@@ -17,7 +23,7 @@
 // The block cipher (encryption, decryption and key expansion) runs in constant
 // time on 64-bit platforms. The modes take no secret-dependent branches or
 // table lookups beyond the cipher; the timing test covers the cipher, CMAC,
-// GMAC, GCM tag checking, CCM, XTS and unwrapping.
+// GMAC, GCM tag checking, CCM, XTS and KW-p unwrapping.
 package kalyna
 
 import (

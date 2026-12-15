@@ -7,38 +7,51 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 )
 
-// Wrap wraps key, of any length, under the key already set on block. A key
-// that is not a whole number of blocks is followed by its length in bits,
-// little-endian over half a block, and then by 80 00... up to the block, as
-// the examples of DSTU 7624 and the certified cryptonite library do. A zero
-// integrity block is appended before wrapping, so the result is one block
-// longer than the padded key. An empty key wraps to one block.
-func Wrap(block cipher.Block, key []byte) ([]byte, error) {
+// WrapKW wraps key under the key already set on block as KW (15.2). key must
+// be a whole, positive number of blocks; [WrapPadded] wraps a key of any other
+// length. A zero integrity block is appended before wrapping, so the result
+// is one block longer than key.
+func WrapKW(block cipher.Block, key []byte) ([]byte, error) {
 	n, err := blockBytes(block)
 	if err != nil {
 		return nil, err
 	}
-	padded := len(key)
-	if len(key)%n != 0 {
-		padded = (len(key) + n/2 + n - 1) / n * n
+	if len(key) == 0 || len(key)%n != 0 {
+		return nil, fmt.Errorf("kalyna: KW key length %d is not a positive multiple of the %d-byte block; use WrapPadded", len(key), n)
 	}
-	steps, err := wrapSteps(2 * (1 + padded/n))
+	buf := make([]byte, len(key)+n)
+	defer clear(buf)
+	copy(buf, key)
+	return wrap(block, buf)
+}
+
+// WrapPadded wraps key, which is not empty, under the key already set on
+// block as KW-p (15.4): key is followed by its length in bits, little-endian
+// over half a block, and then by 80 00... (Б.2), a whole block of it when key
+// and length already end on a block boundary. The padded key is wrapped as
+// [WrapKW] wraps a key. [UnwrapPadded] reverses it; [UnwrapKW] would return the
+// padded key.
+func WrapPadded(block cipher.Block, key []byte) ([]byte, error) {
+	n, err := blockBytes(block)
 	if err != nil {
 		return nil, err
 	}
+	if len(key) == 0 {
+		return nil, errors.New("kalyna: wrap of an empty key")
+	}
+	padded := (len(key)+n/2)/n*n + n
 	buf := make([]byte, padded+n)
 	defer clear(buf)
 	copy(buf, key)
-	if padded != len(key) {
-		copy(buf[len(key):], keyTrailer(len(key), padded, n))
-	}
-	return wrapBlocks(block, buf, steps, true), nil
+	copy(buf[len(key):], keyTrailer(len(key), padded, n))
+	return wrap(block, buf)
 }
 
 // keyTrailer is what follows a key of keyLen bytes up to padded: its bit
-// length over half a block, then 80 00... when the block is not yet full.
+// length over half a block, then 80 00... when padded leaves room for it.
 func keyTrailer(keyLen, padded, n int) []byte {
 	trailer := make([]byte, padded-keyLen)
 	binary.LittleEndian.PutUint64(trailer, uint64(keyLen)*8) //nolint:gosec // G115: a slice length is not negative
@@ -48,19 +61,81 @@ func keyTrailer(keyLen, padded, n int) []byte {
 	return trailer
 }
 
-// Unwrap unwraps wrapped under the key already set on block, checks the zero
-// integrity block and removes the padding Wrap adds to a key that is not a
-// whole number of blocks. wrapped must be a positive multiple of the block.
-// A checksum mismatch returns ErrAuthentication and a nil key. As in the
-// standard's format, a whole-block key whose last bytes happen to form such a
-// padding is read as the shorter key.
-func Unwrap(block cipher.Block, wrapped []byte) ([]byte, error) {
+// UnwrapKW unwraps wrapped, the output of [WrapKW], under the key already set on
+// block as KW (15.3) and checks the zero integrity block. wrapped must be a
+// multiple of the block, two blocks or more. A checksum mismatch returns
+// ErrAuthentication and a nil key. UnwrapKW removes no padding: the output of
+// [WrapPadded] passes its check and comes back padded, so the receiver has to
+// know which of the two the sender used.
+func UnwrapKW(block cipher.Block, wrapped []byte) ([]byte, error) {
+	out, err := unwrap(block, wrapped)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(out)
+	return slices.Clone(out[:len(out)-block.BlockSize()]), nil
+}
+
+// UnwrapPadded unwraps wrapped, the output of [WrapPadded], as KW-p (15.5):
+// it checks the zero integrity block and removes the padding (Б.3), checking
+// the length field. It also reads the form UAPKI and uacrypto up to v0.0.17
+// write for a key whose length and length field end on a block boundary: the
+// key and its length with no 80 00... block. A checksum mismatch or a padding
+// of neither form returns ErrAuthentication and a nil key.
+func UnwrapPadded(block cipher.Block, wrapped []byte) ([]byte, error) {
+	out, err := unwrap(block, wrapped)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(out)
+	n := block.BlockSize()
+	keyLen, ok := keyLength(out[:len(out)-n], n)
+	if !ok {
+		return nil, ErrAuthentication
+	}
+	return slices.Clone(out[:keyLen]), nil
+}
+
+// keyLength returns the length of the key in body, the unwrapped blocks
+// before the integrity block, and whether body ends in a padding of either
+// form; at most one of the paddings fits. Every possible padding is compared
+// in full, so the time does not depend on the key bytes.
+func keyLength(body []byte, n int) (int, bool) {
+	keyLen, found := 0, 0
+	if l := len(body) - n/2; l > 0 {
+		match := subtle.ConstantTimeCompare(body[l:], keyTrailer(l, len(body), n))
+		keyLen = subtle.ConstantTimeSelect(match, l, keyLen)
+		found |= match
+	}
+	for pad := 1; pad <= n; pad++ {
+		l := len(body) - n/2 - pad
+		if l <= 0 {
+			continue
+		}
+		match := subtle.ConstantTimeCompare(body[l:], keyTrailer(l, len(body), n))
+		keyLen = subtle.ConstantTimeSelect(match, l, keyLen)
+		found |= match
+	}
+	return keyLen, found == 1
+}
+
+// wrap wraps buf, the key with its padding and a zero integrity block.
+func wrap(block cipher.Block, buf []byte) ([]byte, error) {
+	steps, err := wrapSteps(2 * (len(buf) / block.BlockSize()))
+	if err != nil {
+		return nil, err
+	}
+	return wrapBlocks(block, buf, steps, true), nil
+}
+
+// unwrap unwraps wrapped and checks the zero integrity block it ends in.
+func unwrap(block cipher.Block, wrapped []byte) ([]byte, error) {
 	n, err := blockBytes(block)
 	if err != nil {
 		return nil, err
 	}
-	if len(wrapped) == 0 || len(wrapped)%n != 0 {
-		return nil, fmt.Errorf("kalyna: unwrap length %d is not a positive multiple of the %d-byte block", len(wrapped), n)
+	if len(wrapped) < 2*n || len(wrapped)%n != 0 {
+		return nil, fmt.Errorf("kalyna: unwrap length %d is not a multiple of the %d-byte block of two blocks or more", len(wrapped), n)
 	}
 	steps, err := wrapSteps(2 * (len(wrapped) / n))
 	if err != nil {
@@ -71,27 +146,7 @@ func Unwrap(block cipher.Block, wrapped []byte) ([]byte, error) {
 		clear(out)
 		return nil, ErrAuthentication
 	}
-	body := out[:len(out)-n]
-	key := make([]byte, keyLength(body, n))
-	copy(key, body)
-	clear(out)
-	return key, nil
-}
-
-// keyLength returns the length of the key in body, the unwrapped blocks
-// before the integrity block. Every possible padding is compared in full, so
-// the time does not depend on the key bytes.
-func keyLength(body []byte, n int) int {
-	keyLen := len(body)
-	for pad := range n {
-		l := len(body) - pad - n/2
-		if l < 0 || l%n == 0 {
-			continue
-		}
-		trailer := keyTrailer(l, len(body), n)
-		keyLen = subtle.ConstantTimeSelect(subtle.ConstantTimeCompare(body[l:], trailer), l, keyLen)
-	}
-	return keyLen
+	return out, nil
 }
 
 func wrapSteps(halves int) (int, error) {

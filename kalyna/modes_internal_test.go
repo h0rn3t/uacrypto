@@ -51,3 +51,22 @@ func TestModeLengthBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestCCMWideLength(t *testing.T) {
+	t.Parallel()
+	n := uint64(math.MaxUint32) + 1
+	if n > math.MaxInt {
+		t.Skip("requires a 64-bit int")
+	}
+	if (&CCM{nb: 4}).checkLength(int(n)) == nil {
+		t.Fatal("accepted 2^32 in four bytes")
+	}
+	if err := (&CCM{nb: 5}).checkLength(int(n)); err != nil {
+		t.Fatal(err)
+	}
+	var field [5]byte
+	putLength(field[:], int(n))
+	if field != [5]byte{0, 0, 0, 0, 1} {
+		t.Errorf("length field = %x", field)
+	}
+}

@@ -8,7 +8,7 @@ import (
 )
 
 // ErrAuthentication is returned when a GCM tag, a CCM tag or a wrapped-key
-// checksum does not match. Open and Unwrap then return a nil message. Open
+// checksum does not match. Open and UnwrapKW then return a nil message. Open
 // also returns it when the ciphertext is shorter than the tag.
 var ErrAuthentication = errors.New("kalyna: authentication failed")
 

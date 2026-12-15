@@ -11,10 +11,12 @@ import (
 )
 
 // Vectors are the output of Bouncy Castle 1.86 (DSTU7624Mac, KGCMBlockCipher,
-// KCCMBlockCipher, KXTSBlockCipher, DSTU7624WrapEngine). The key is
-// sequence(0, keyLen); other inputs are named on the case. TestGCM checks
-// NewGCMWithNonceAuth: KGCMBlockCipher was given nonce || additionalData as
-// its AAD.
+// KXTSBlockCipher, DSTU7624WrapEngine). The key is sequence(0, keyLen); other
+// inputs are named on the case. TestGCM checks NewGCMWithNonceAuth:
+// KGCMBlockCipher was given nonce || additionalData as its AAD. Bouncy Castle
+// zero-pads a partial GCM block and encrypts G1 of CCM without associated
+// data, against 12.2 and 13.2, so only its whole-block GCM vectors are kept;
+// TestUAPKIModes covers the rest.
 
 func mustCipher(t *testing.T, block, key int) cipher.Block {
 	t.Helper()
@@ -66,11 +68,11 @@ func TestCMAC(t *testing.T) {
 				t.Fatalf("CMAC(one block) error = %v", err)
 			}
 			equalHex(t, "CMAC(one block)", got, tt.full)
-			got, err = kalyna.CMAC(b, sequence(tt.key, 2*tt.block), 1)
+			got, err = kalyna.CMAC(b, sequence(tt.key, 2*tt.block), 8)
 			if err != nil {
 				t.Fatalf("CMAC(two blocks) error = %v", err)
 			}
-			equalHex(t, "CMAC(two blocks, 1 byte)", got, tt.one)
+			equalHex(t, "CMAC(two blocks, first byte)", got[:1], tt.one)
 			got, err = kalyna.CMAC(b, nil, tt.block)
 			if err != nil {
 				t.Fatalf("CMAC(nil) error = %v", err)
@@ -84,28 +86,22 @@ func TestGCM(t *testing.T) {
 	tests := []struct {
 		name       string
 		block, key int
-		partial    string
 		empty      string
 		whole      string
 	}{
 		{"128/128", 16, 16,
-			"8caef3ae345139248808d29865ac38161f6323caabcce2dd4273e9f27c0b4ffab9ed1a",
 			"cd79dba790e289ad",
 			"f62766272545c8445c514b2d303566b357faa190592c3af91d1d9dc64d6d3723"},
 		{"128/256", 16, 32,
-			"24015d78887e98d77b369ce16c0b596ed9c022bd09bdb1f2e07c14f5d223d2813132e3",
 			"47d199a2b94290e6",
 			"5962da87e64f9e82c39943a0eb64f8a775a4254bdeab50ddaaef66d347a21663"},
 		{"256/256", 32, 32,
-			"100894228abbb46ad4ecd5ee1958a3804313f3ec3ed84cb0b87ae23a2e20c1fafed5b79ee9bd0fbd08df972c557e2e5d2368db",
 			"e67734b929531dc4",
 			"e2d0928965be6f50cdf7be223292d4d03a43c3d0517e847899d0caf8fc2c47f27ced770d87e8283b57275927c99e1fa7951908e8b380ccc679e38eb7c8c9782d"},
 		{"256/512", 32, 64,
-			"8e93d247fe342f5a3ec2dc1bbb43c04337ae8daebc6852f671b03d3200c4e75d7e80004e3fc8f497171c4782b841022bead70e",
 			"3d40f078a0be6ad3",
 			"55e2df3386ba3ea4e9210b74b6a440e796360955c30ed6b6243144421098b4c206d1de76dfc41ddfad16b6b23d82c4d462272a31e8d16fcd5575786589a6dc4d"},
 		{"512/512", 64, 64,
-			"d1b16da2303e32761119b2b64a548c873cd2545b91706f3e0a12dd2f6b2f0ecd27f44c1f079dc7c1cf33166b987a88fc6af22ea4a876777b45fdc1fdee40510254b60cae33bff358e4cfb1b00a4fefe3b00e98",
 			"f95064e9c5f2c982",
 			"9f37873c5c7db996e59b3f9bed5f81aa99dde63ac597112335abac59d5fe2be5f7189d974c2dbd9f1649f7104a13c1fbe4076783d1937cd48f115276e83581346d95eae6e62d847b3ace51dbc104417129c3991abc2a45e53573c16b7a5a5b973b5881d37c6e9bd93ce6f683f09147c6096ff5934040c45f0b6e60821dc2f80a"},
 	}
@@ -113,30 +109,11 @@ func TestGCM(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			b := mustCipher(t, tt.block, tt.key)
-			g, err := kalyna.NewGCMWithNonceAuth(b, 16)
-			if err != nil {
-				t.Fatal(err)
-			}
-			nonce := make([]byte, tt.block)
-			copy(nonce[tt.block-7:], sequence(1, 7))
-			sealed, err := g.Seal(nonce, sequence(20, tt.block+3), sequence(9, 5))
-			if err != nil {
-				t.Fatalf("Seal(partial) error = %v", err)
-			}
-			equalHex(t, "Seal(partial)", sealed, tt.partial)
-			opened, err := g.Open(nonce, sealed, sequence(9, 5))
-			if err != nil {
-				t.Fatalf("Open(partial) error = %v", err)
-			}
-			if !bytes.Equal(opened, sequence(20, tt.block+3)) {
-				t.Errorf("Open(partial) = %x, want plaintext", opened)
-			}
-
 			whole, err := kalyna.NewGCMWithNonceAuth(b, tt.block)
 			if err != nil {
 				t.Fatal(err)
 			}
-			sealed, err = whole.Seal(sequence(2, tt.block), sequence(4, tt.block), sequence(3, 2*tt.block))
+			sealed, err := whole.Seal(sequence(2, tt.block), sequence(4, tt.block), sequence(3, 2*tt.block))
 			if err != nil {
 				t.Fatalf("Seal(whole) error = %v", err)
 			}
@@ -152,81 +129,19 @@ func TestGCM(t *testing.T) {
 				t.Fatalf("Seal(nil) error = %v", err)
 			}
 			equalHex(t, "Seal(nil)", sealed, tt.empty)
-			other, err := short.Seal(nonce, nil, nil)
+			other, err := short.Seal(sequence(2, tt.block), nil, nil)
 			if err != nil {
 				t.Fatalf("Seal(other nonce, nil plaintext) error = %v", err)
 			}
 			if bytes.Equal(other, sealed) {
 				t.Errorf("Seal(empty plaintext, different nonces) = %x and %x; want different tags", sealed, other)
 			}
-			opened, err = short.Open(zeroNonce, sealed, nil)
+			opened, err := short.Open(zeroNonce, sealed, nil)
 			if err != nil || len(opened) != 0 {
 				t.Errorf("Open(nil) = %x, %v; want empty, nil", opened, err)
 			}
 		})
 	}
-}
-
-func TestCCM(t *testing.T) {
-	noAAD := []struct {
-		name       string
-		block, key int
-		want       string
-	}{
-		{"128/128", 16, 16, "ce9f4a4ae2d02b1d92aa87d48d93744cec7eac85cc1e2624"},
-		{"128/256", 16, 32, "754c48de4ead94e4da7d4361a93b4c115a9d2407e9e735e2"},
-		{"256/256", 32, 32, "494034470e8edf31ffd548fbf93319f6af1f5576443af01a07843b1b9c50ddac8bc06363678eaa96"},
-		{"256/512", 32, 64, "8b5a3e9def1050d3e58580c2d5ea470049431270f3015dcd2ab04fc59303a8a9256937df2a2bfc80"},
-		{"512/512", 64, 64, "9d61737c3e0ac5725dd036be2bea9979f4affa88b49ce2820ae7f709eb28953c3300796059d0f2b39b65ea778f421917b24e003f558e7a2ef2eddfaab31a8485cf31c5e6f4b5ed15"},
-	}
-	for _, tt := range noAAD {
-		t.Run("no AAD "+tt.name, func(t *testing.T) {
-			t.Parallel()
-			c, err := kalyna.NewCCM(mustCipher(t, tt.block, tt.key), 4, 8)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pt := sequence(8, tt.block)
-			nonce := make([]byte, tt.block)
-			copy(nonce, sequence(1, tt.block-1))
-			sealed, err := c.Seal(nonce, pt, nil)
-			if err != nil {
-				t.Fatalf("Seal() error = %v", err)
-			}
-			equalHex(t, "Seal()", sealed, tt.want)
-			opened, err := c.Open(nonce, sealed, nil)
-			if err != nil {
-				t.Fatalf("Open() error = %v", err)
-			}
-			if !bytes.Equal(opened, pt) {
-				t.Errorf("Open() = %x, want plaintext", opened)
-			}
-		})
-	}
-
-	// Bouncy Castle KCCMBlockCipher zero-pads a partial plaintext block and
-	// starts the tag keystream on a fresh block; the examples of DSTU 7624
-	// (TestStandardCCM) pad with 80 00... and continue the keystream, so its
-	// partial-block vectors are not kept here.
-
-	t.Run("Nb 8 empty plaintext", func(t *testing.T) {
-		t.Parallel()
-		c, err := kalyna.NewCCM(mustCipher(t, 64, 64), 8, 16)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nonce := make([]byte, 64)
-		copy(nonce, sequence(1, 4))
-		sealed, err := c.Seal(nonce, nil, sequence(2, 1))
-		if err != nil {
-			t.Fatalf("Seal() error = %v", err)
-		}
-		equalHex(t, "Seal()", sealed, "34911d353884fba1b9ba4f805472cfd4")
-		opened, err := c.Open(nonce, sealed, sequence(2, 1))
-		if err != nil || len(opened) != 0 {
-			t.Errorf("Open() = %x, %v; want empty, nil", opened, err)
-		}
-	})
 }
 
 func TestXTS(t *testing.T) {
@@ -262,9 +177,11 @@ func TestXTS(t *testing.T) {
 			if !bytes.Equal(opened, pt) {
 				t.Errorf("Decrypt() = %x, want plaintext", opened)
 			}
-			empty, err := x.Encrypt(iv, nil)
-			if err != nil || len(empty) != 0 {
-				t.Errorf("Encrypt(nil) = %x, %v; want empty, nil", empty, err)
+			if got, err := x.Encrypt(iv, nil); err == nil || got != nil {
+				t.Errorf("Encrypt(nil) = %x, %v; want nil, error", got, err)
+			}
+			if got, err := x.Decrypt(iv, nil); err == nil || got != nil {
+				t.Errorf("Decrypt(nil) = %x, %v; want nil, error", got, err)
 			}
 		})
 	}
@@ -293,34 +210,37 @@ func TestWrap(t *testing.T) {
 			t.Parallel()
 			b := mustCipher(t, tt.block, tt.key)
 			key := sequence(tt.key, tt.blocks*tt.block)
-			wrapped, err := kalyna.Wrap(b, key)
+			wrapped, err := kalyna.WrapKW(b, key)
 			if err != nil {
-				t.Fatalf("Wrap() error = %v", err)
+				t.Fatalf("WrapKW() error = %v", err)
 			}
-			equalHex(t, "Wrap()", wrapped, tt.want)
-			opened, err := kalyna.Unwrap(b, wrapped)
+			equalHex(t, "WrapKW()", wrapped, tt.want)
+			opened, err := kalyna.UnwrapKW(b, wrapped)
 			if err != nil {
-				t.Fatalf("Unwrap() error = %v", err)
+				t.Fatalf("UnwrapKW() error = %v", err)
 			}
 			if !bytes.Equal(opened, key) {
-				t.Errorf("Unwrap() = %x, want key", opened)
+				t.Errorf("UnwrapKW() = %x, want key", opened)
 			}
 		})
 	}
 
-	t.Run("empty", func(t *testing.T) {
-		t.Parallel()
-		b := mustCipher(t, 16, 16)
-		wrapped, err := kalyna.Wrap(b, nil)
-		if err != nil {
-			t.Fatalf("Wrap(nil) error = %v", err)
-		}
-		equalHex(t, "Wrap(nil)", wrapped, "2dc391baecc7a3d236063f9a621b3877")
-		opened, err := kalyna.Unwrap(b, wrapped)
-		if err != nil || len(opened) != 0 {
-			t.Errorf("Unwrap(empty) = %x, %v; want empty, nil", opened, err)
-		}
-	})
+}
+
+// TestWrapPaddingLookalike wraps a key of whole blocks whose second half looks
+// like the KW-p padding of its first half: UnwrapKW returns all of it.
+func TestWrapPaddingLookalike(t *testing.T) {
+	t.Parallel()
+	b := mustCipher(t, 16, 16)
+	key := sequence(1, 48)
+	copy(key[24:], []byte{0xc0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	wrapped, err := kalyna.WrapKW(b, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := kalyna.UnwrapKW(b, wrapped); err != nil || !bytes.Equal(got, key) {
+		t.Errorf("UnwrapKW(WrapKW(%x)) = %x, %v; want the key", key, got, err)
+	}
 }
 
 func TestModeAuthentication(t *testing.T) {
@@ -359,14 +279,19 @@ func TestModeAuthentication(t *testing.T) {
 		t.Errorf("CCM Open(tampered) = %x, %v; want nil, ErrAuthentication", got, err)
 	}
 
-	wrapped, err := kalyna.Wrap(b, sequence(16, 16))
+	wrapped, err := kalyna.WrapKW(b, sequence(16, 16))
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapped[0] ^= 1
-	got, err = kalyna.Unwrap(b, wrapped)
+	// A KW key of whole blocks has no KW-p padding to remove.
+	got, err = kalyna.UnwrapPadded(b, wrapped)
 	if !errors.Is(err, kalyna.ErrAuthentication) || got != nil {
-		t.Errorf("Unwrap(tampered) = %x, %v; want nil, ErrAuthentication", got, err)
+		t.Errorf("UnwrapPadded(KW of %x) = %x, %v; want nil, ErrAuthentication", sequence(16, 16), got, err)
+	}
+	wrapped[0] ^= 1
+	got, err = kalyna.UnwrapKW(b, wrapped)
+	if !errors.Is(err, kalyna.ErrAuthentication) || got != nil {
+		t.Errorf("UnwrapKW(tampered) = %x, %v; want nil, ErrAuthentication", got, err)
 	}
 }
 
@@ -383,7 +308,7 @@ func TestModeParameters(t *testing.T) {
 		fn   func() error
 	}{
 		{"nil CMAC", func() error { _, err := kalyna.CMAC(nil, nil, 16); return err }},
-		{"CMAC size", func() error { _, err := kalyna.CMAC(b, nil, 0); return err }},
+		{"CMAC size", func() error { _, err := kalyna.CMAC(b, nil, 7); return err }},
 		{"block size", func() error { _, err := kalyna.NewGCM(sizeBlock(8), 8); return err }},
 		{"GCM tag", func() error { _, err := kalyna.NewGCM(b, 7); return err }},
 		{"GCM nonce", func() error {
@@ -394,7 +319,7 @@ func TestModeParameters(t *testing.T) {
 			_, err = g.Seal(sequence(0, 17), nil, nil)
 			return err
 		}},
-		{"CCM Nb", func() error { _, err := kalyna.NewCCM(b, 5, 8); return err }},
+		{"CCM Nb", func() error { _, err := kalyna.NewCCM(b, 0, 8); return err }},
 		{"CCM tag", func() error { _, err := kalyna.NewCCM(b, 4, 24); return err }},
 		{"CCM tag past block", func() error { _, err := kalyna.NewCCM(b, 4, 32); return err }},
 		{"XTS IV", func() error {
@@ -413,8 +338,13 @@ func TestModeParameters(t *testing.T) {
 			_, err = x.Encrypt(sequence(0, 16), sequence(1, 15))
 			return err
 		}},
-		{"unwrap partial", func() error { _, err := kalyna.Unwrap(b, sequence(0, 47)); return err }},
-		{"unwrap empty", func() error { _, err := kalyna.Unwrap(b, nil); return err }},
+		{"unwrap partial", func() error { _, err := kalyna.UnwrapKW(b, sequence(0, 47)); return err }},
+		{"unwrap empty", func() error { _, err := kalyna.UnwrapKW(b, nil); return err }},
+		{"unwrap one block", func() error { _, err := kalyna.UnwrapKW(b, sequence(0, 16)); return err }},
+		{"wrap empty", func() error { _, err := kalyna.WrapKW(b, nil); return err }},
+		{"wrap partial", func() error { _, err := kalyna.WrapKW(b, sequence(0, 17)); return err }},
+		{"wrap padded empty", func() error { _, err := kalyna.WrapPadded(b, nil); return err }},
+		{"unwrap padded one block", func() error { _, err := kalyna.UnwrapPadded(b, sequence(0, 16)); return err }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -501,7 +431,7 @@ func TestModeRoundTrip(t *testing.T) {
 					t.Errorf("Kalyna-%d CFB-%d Decrypt(Encrypt(%x)) = %x, %v", n*8, segment*8, msg, pt, err)
 				}
 			}
-			if size == 0 || size >= n {
+			if size >= n {
 				x, _ := kalyna.NewXTS(b)
 				ct, err := x.Encrypt(iv, msg)
 				if err != nil || len(ct) != size {
@@ -511,12 +441,15 @@ func TestModeRoundTrip(t *testing.T) {
 					t.Errorf("Kalyna-%d XTS Decrypt(Encrypt(%x)) = %x, %v", n*8, msg, pt, err)
 				}
 			}
-			wrapped, err := kalyna.Wrap(b, msg)
-			if err != nil {
-				t.Fatalf("Wrap(%d bytes) error = %v", size, err)
+			if size == 0 {
+				continue
 			}
-			if key, err := kalyna.Unwrap(b, wrapped); err != nil || !bytes.Equal(key, msg) {
-				t.Errorf("Kalyna-%d Unwrap(Wrap(%x)) = %x, %v", n*8, msg, key, err)
+			wrapped, err := kalyna.WrapPadded(b, msg)
+			if err != nil {
+				t.Fatalf("WrapPadded(%d bytes) error = %v", size, err)
+			}
+			if key, err := kalyna.UnwrapPadded(b, wrapped); err != nil || !bytes.Equal(key, msg) {
+				t.Errorf("Kalyna-%d UnwrapPadded(WrapPadded(%x)) = %x, %v", n*8, msg, key, err)
 			}
 		}
 	}

@@ -7,10 +7,11 @@ import (
 )
 
 // NewCTR returns DSTU 7624 counter mode ("гамування") under iv, which is one
-// block long. The counter starts at E(iv) and is incremented, little-endian,
-// before each keystream block. A partial block uses the leading bytes of its
-// keystream block, and the next XORKeyStream continues with the rest, so a
-// message may be split anywhere. The same call decrypts.
+// block long. The counter starts at E(iv) and its low half is incremented,
+// little-endian and modulo 2^(l/2), before each keystream block; the high half
+// stays that of E(iv) (formula (10)). A partial block uses the leading bytes
+// of its keystream block, and the next XORKeyStream continues with the rest,
+// so a message may be split anywhere. The same call decrypts.
 func NewCTR(block cipher.Block, iv []byte) (cipher.Stream, error) {
 	n, err := blockBytes(block)
 	if err != nil {
@@ -45,7 +46,7 @@ func (c *ctr) XORKeyStream(dst, src []byte) {
 	}
 	for len(src) > 0 {
 		if c.used == len(c.gamma) {
-			incrementLE(c.counter)
+			incrementLE(c.counter[:len(c.counter)/2])
 			c.block.Encrypt(c.gamma, c.counter)
 			c.used = 0
 		}

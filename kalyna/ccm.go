@@ -3,14 +3,16 @@ package kalyna
 import (
 	"crypto/cipher"
 	"crypto/subtle"
-	"encoding/binary"
+	"errors"
 	"fmt"
+	"math"
 )
 
 // CCM is DSTU 7624 CCM over a 16-, 32- or 64-byte block cipher.
-// The nonce must be exactly one block.
-// Nb is 4, 6 or 8. The tag is 8, 16, 32, 48 or 64 bytes and at most one
-// block. A partial final block is zero-padded inside the MAC.
+// The nonce must be exactly one block, and its first block size - Nb - 1
+// bytes, the part that enters the tag, must not repeat under one key (13.1).
+// Nb is 1 to 16, leaving at least one nonce byte. The tag is 8, 16, 32,
+// 48 or 64 bytes and at most one block.
 type CCM struct {
 	block   cipher.Block
 	nb      int
@@ -24,8 +26,8 @@ func NewCCM(block cipher.Block, nb, tagSize int) (*CCM, error) {
 	if err != nil {
 		return nil, err
 	}
-	if nb != 4 && nb != 6 && nb != 8 {
-		return nil, fmt.Errorf("kalyna: CCM Nb %d, want 4, 6 or 8", nb)
+	if nb < 1 || nb > min(16, n-2) {
+		return nil, fmt.Errorf("kalyna: CCM Nb %d, want 1..%d", nb, min(16, n-2))
 	}
 	switch tagSize {
 	case 8, 16, 32, 48, 64:
@@ -38,17 +40,36 @@ func NewCCM(block cipher.Block, nb, tagSize int) (*CCM, error) {
 	return &CCM{block: block, nb: nb, tagSize: tagSize}, nil
 }
 
-// Seal encrypts plaintext and appends the tag. additionalData is
+// Both byte counts must fit in the Nb-byte fields of G1 and G2.
+func (c *CCM) checkLength(size int) error {
+	if size < 0 || size>>(8*c.nb) != 0 {
+		return fmt.Errorf("kalyna: CCM length %d exceeds the %d-byte field", size, c.nb)
+	}
+	return nil
+}
+
+// putLength writes a checked byte count in little-endian order.
+func putLength(dst []byte, size int) {
+	for i := range dst {
+		dst[i] = byte(size & 255)
+		size >>= 8
+	}
+}
+
+// Seal encrypts nonempty plaintext and appends the tag. additionalData is
 // authenticated and is not encrypted.
 func (c *CCM) Seal(nonce, plaintext, additionalData []byte) ([]byte, error) {
 	n := c.block.BlockSize()
 	if err := nonceLen(len(nonce), n); err != nil {
 		return nil, err
 	}
-	if err := fitsUint32(len(plaintext)); err != nil {
+	if len(plaintext) == 0 || len(plaintext) > math.MaxInt-c.tagSize {
+		return nil, errors.New("kalyna: invalid CCM plaintext length")
+	}
+	if err := c.checkLength(len(plaintext)); err != nil {
 		return nil, err
 	}
-	if err := fitsUint32(len(additionalData)); err != nil {
+	if err := c.checkLength(len(additionalData)); err != nil {
 		return nil, err
 	}
 	nonceBlock := leftAlign(nonce, n)
@@ -72,14 +93,14 @@ func (c *CCM) Open(nonce, ciphertext, additionalData []byte) ([]byte, error) {
 	if err := nonceLen(len(nonce), n); err != nil {
 		return nil, err
 	}
-	if len(ciphertext) < c.tagSize {
+	if len(ciphertext) <= c.tagSize {
 		return nil, ErrAuthentication
 	}
 	bodyLen := len(ciphertext) - c.tagSize
-	if err := fitsUint32(bodyLen); err != nil {
+	if err := c.checkLength(bodyLen); err != nil {
 		return nil, err
 	}
-	if err := fitsUint32(len(additionalData)); err != nil {
+	if err := c.checkLength(len(additionalData)); err != nil {
 		return nil, err
 	}
 	nonceBlock := leftAlign(nonce, n)
@@ -108,32 +129,29 @@ func (c *CCM) keystream(nonceBlock []byte) *ctr {
 	return newCounter(c.block, counter)
 }
 
-// sum is the CBC-MAC over G1 (nonce, plaintext length, flags), the
-// associated data and the plaintext. Associated data longer than one block
-// minus Nb is authenticated in full after the length block.
+// sum is the tag of 13.2. With associated data O it is the CBC-MAC over
+// G1 || G2 || O, G2 being the length of O followed by the zeros that end O on
+// a block boundary; without it the chain starts from G1 itself, not E(G1).
+// The plaintext follows, a partial last block padded with 80 00... (Б.2).
 func (c *CCM) sum(nonceBlock, additionalData, plaintext []byte) []byte {
 	n := c.block.BlockSize()
 	mac := make([]byte, n)
 	off := n - c.nb - 1
 	copy(mac[:off], nonceBlock[:off])
-	binary.LittleEndian.PutUint32(mac[off:], len32(len(plaintext)))
+	putLength(mac[off:n-1], len(plaintext))
 	mac[n-1] = ccmFlag(len(additionalData) > 0, c.tagSize, c.nb)
-	c.block.Encrypt(mac, mac)
 	if len(additionalData) > 0 {
-		g2 := make([]byte, n)
-		binary.LittleEndian.PutUint32(g2, len32(len(additionalData)))
-		if len(additionalData) <= n-c.nb {
-			subtle.XORBytes(g2[c.nb:c.nb+len(additionalData)], g2[c.nb:c.nb+len(additionalData)], additionalData)
-			subtle.XORBytes(mac, mac, g2)
-			c.block.Encrypt(mac, mac)
-		} else {
-			subtle.XORBytes(mac, mac, g2)
-			c.block.Encrypt(mac, mac)
-			cbcMAC(c.block, mac, additionalData, 0)
-		}
-		clear(g2)
+		c.block.Encrypt(mac, mac)
+		tail := len(additionalData) % n
+		zeros := (2*n - tail - c.nb) % n
+		head := make([]byte, c.nb+zeros+tail)
+		putLength(head[:c.nb], len(additionalData))
+		copy(head[c.nb+zeros:], additionalData[:tail])
+		cbcMAC(c.block, mac, head)
+		cbcMAC(c.block, mac, additionalData[tail:])
+		clear(head)
 	}
-	cbcMAC(c.block, mac, plaintext, 0x80)
+	cbcMAC(c.block, mac, plaintext)
 	return mac
 }
 
@@ -151,32 +169,22 @@ func ccmFlag(associatedData bool, tagSize, nb int) byte {
 	default:
 		code = 6
 	}
-	var low byte
-	switch nb {
-	case 4:
-		low = 3
-	case 6:
-		low = 5
-	default:
-		low = 7
-	}
-	flag := (code << 4) | low
+	flag := (code << 4) | byte(nb-1) //nolint:gosec // G115: NewCCM validates Nb in 1..16.
 	if associatedData {
 		flag |= 0x80
 	}
 	return flag
 }
 
-// cbcMAC chains data into mac. A partial last block is padded with pad and
-// then zeros: 0 for the associated data, 0x80 for the plaintext, as the
-// examples of the standard and cryptonite pad it.
-func cbcMAC(block cipher.Block, mac, data []byte, pad byte) {
+// cbcMAC chains data into mac. A partial last block is padded with 80 00...
+// (Б.2).
+func cbcMAC(block cipher.Block, mac, data []byte) {
 	n := len(mac)
 	for off := 0; off < len(data); off += n {
 		end := min(off+n, len(data))
 		subtle.XORBytes(mac[:end-off], mac[:end-off], data[off:end])
 		if end-off < n {
-			mac[end-off] ^= pad
+			mac[end-off] ^= 0x80
 		}
 		block.Encrypt(mac, mac)
 	}

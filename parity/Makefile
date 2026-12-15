@@ -28,7 +28,7 @@ CC         ?= cc
 CMAKE      ?= cmake
 BUN        ?= bun
 
-.PHONY: all cms envelope tsa czo iit cryptonite uapki uapki-cms clean
+.PHONY: all cms envelope tsa czo iit cryptonite uapki uapki-kalyna uapki-cms clean
 SIGS := $(addprefix $(OUT)/,rust_sigs.txt cryptodstu_sigs.txt jkurwa_sigs.txt li0ard_sigs.txt)
 all: $(OUT)/cases.txt $(SIGS) cms envelope
 	cat $(SIGS) > $(OUT)/foreign_sigs.txt
@@ -135,6 +135,14 @@ uapki: $(OUT)/cases.txt $(UAPKIC_LIB) uapki/check.c
 	$(CC) -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -I$(UAPKIC_SRC)/include -o $(OUT)/uapki_check uapki/check.c $(UAPKIC_LIB) -lpthread
 	$(OUT)/uapki_check $(OUT)/cases.txt $(OUT)/uapki_sigs.txt
 	go run . verify $(OUT)/uapki_sigs.txt
+
+# Калина GCM, CCM і KW там, де приклади ДСТУ 7624 закінчуються: результат uapkic має збігатися з
+# kalyna/testdata/uapki_modes.txt байт у байт
+uapki-kalyna: $(UAPKIC_LIB) uapki/kalyna_modes.c
+	$(CC) -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -I$(UAPKIC_SRC)/include -o $(OUT)/uapki_kalyna_modes uapki/kalyna_modes.c $(UAPKIC_LIB) -lpthread
+	$(OUT)/uapki_kalyna_modes > $(OUT)/uapki_modes.txt
+	cmp $(OUT)/uapki_modes.txt ../kalyna/testdata/uapki_modes.txt
+	go test -count=1 -run TestUAPKIModes ../kalyna
 
 $(UAPKI_BUILD)/built: $(UAPKIC_SRC)
 	$(CMAKE) -S $(UAPKI_LIB) -B $(UAPKI_BUILD) -DUAPKI_DISABLE_COPY=ON

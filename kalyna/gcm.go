@@ -9,8 +9,7 @@ import (
 
 // GCM is DSTU 7624 GCM over a 16-, 32- or 64-byte block cipher. The nonce
 // must be exactly one block. A partial final block of the additional data or
-// the ciphertext is zero-padded inside GHASH; the standard has no example of
-// one.
+// the ciphertext is padded with 80 00... inside GHASH (12.2, Б.2).
 type GCM struct {
 	block     cipher.Block
 	h         []uint64
@@ -19,10 +18,9 @@ type GCM struct {
 	bindNonce bool
 }
 
-// NewGCM returns GCM as DSTU 7624 defines it and as its examples, the
-// certified cryptonite library and Bouncy Castle KGCMBlockCipher compute it,
-// with a tag of tagSize bytes, 8 through the block size. block is already
-// keyed.
+// NewGCM returns GCM as DSTU 7624 defines it and as its examples and the
+// certified UAPKI library compute it, with a tag of tagSize bytes, 8 through
+// the block size. block is already keyed.
 //
 // The standard leaves the nonce out of the tag: a tag still verifies under a
 // different nonce, which only garbles the plaintext, and a message with no
@@ -57,6 +55,32 @@ func newGCM(block cipher.Block, tagSize int, bindNonce bool) (*GCM, error) {
 // Seal encrypts plaintext and appends the tag. additionalData is
 // authenticated and is not encrypted.
 func (g *GCM) Seal(nonce, plaintext, additionalData []byte) ([]byte, error) {
+	return g.seal(nonce, plaintext, additionalData, 0, 0)
+}
+
+// SealBits encrypts msgBits plaintext bits and authenticates aadBits of
+// additionalData, MSB first. The tag follows the last ciphertext byte,
+// whose unused low bits are zero.
+func (g *GCM) SealBits(nonce, plaintext, additionalData []byte, msgBits, aadBits int) ([]byte, error) {
+	if err := checkGCMSize(plaintext, additionalData, msgBits, aadBits); err != nil {
+		return nil, err
+	}
+	return g.seal(nonce, plaintext, additionalData, msgBits%8, aadBits%8)
+}
+
+func checkGCMSize(msg, aad []byte, msgBits, aadBits int) error {
+	if msgBits != 0 || len(msg) != 0 {
+		if err := checkBits(msg, msgBits); err != nil {
+			return err
+		}
+	}
+	if aadBits != 0 || len(aad) != 0 {
+		return checkBits(aad, aadBits)
+	}
+	return nil
+}
+
+func (g *GCM) seal(nonce, plaintext, additionalData []byte, tail, aadTail int) ([]byte, error) {
 	n := g.block.BlockSize()
 	if err := nonceLen(len(nonce), n); err != nil {
 		return nil, err
@@ -71,7 +95,10 @@ func (g *GCM) Seal(nonce, plaintext, additionalData []byte) ([]byte, error) {
 	body := make([]byte, len(plaintext))
 	gamma.XORKeyStream(body, plaintext)
 	gamma.wipe()
-	tag := g.tag(nonce, additionalData, body)
+	if tail != 0 {
+		body[len(body)-1] &= 0xff << (8 - tail)
+	}
+	tag := g.tag(nonce, additionalData, body, aadTail, tail)
 	out := make([]byte, len(body)+g.tagSize)
 	copy(out, body)
 	copy(out[len(body):], tag[:g.tagSize])
@@ -83,6 +110,25 @@ func (g *GCM) Seal(nonce, plaintext, additionalData []byte) ([]byte, error) {
 // A mismatch returns ErrAuthentication and a nil plaintext; the plaintext is
 // not produced until the tag matches.
 func (g *GCM) Open(nonce, ciphertext, additionalData []byte) ([]byte, error) {
+	return g.open(nonce, ciphertext, additionalData, 0, 0)
+}
+
+// OpenBits verifies the output of SealBits. msgBits excludes the tag.
+func (g *GCM) OpenBits(nonce, ciphertext, additionalData []byte, msgBits, aadBits int) ([]byte, error) {
+	if len(ciphertext) < g.tagSize {
+		return nil, ErrAuthentication
+	}
+	body := ciphertext[:len(ciphertext)-g.tagSize]
+	if err := checkGCMSize(body, additionalData, msgBits, aadBits); err != nil {
+		return nil, err
+	}
+	if r := msgBits % 8; r != 0 && body[len(body)-1]<<r != 0 {
+		return nil, ErrAuthentication
+	}
+	return g.open(nonce, ciphertext, additionalData, msgBits%8, aadBits%8)
+}
+
+func (g *GCM) open(nonce, ciphertext, additionalData []byte, tail, aadTail int) ([]byte, error) {
 	n := g.block.BlockSize()
 	if err := nonceLen(len(nonce), n); err != nil {
 		return nil, err
@@ -98,7 +144,7 @@ func (g *GCM) Open(nonce, ciphertext, additionalData []byte) ([]byte, error) {
 		return nil, err
 	}
 	body := ciphertext[:bodyLen]
-	want := g.tag(nonce, additionalData, body)
+	want := g.tag(nonce, additionalData, body, aadTail, tail)
 	match := subtle.ConstantTimeCompare(want[:g.tagSize], ciphertext[bodyLen:])
 	clear(want)
 	if match != 1 {
@@ -108,6 +154,9 @@ func (g *GCM) Open(nonce, ciphertext, additionalData []byte) ([]byte, error) {
 	plain := make([]byte, bodyLen)
 	gamma.XORKeyStream(plain, body)
 	gamma.wipe()
+	if tail != 0 {
+		plain[len(plain)-1] &= 0xff << (8 - tail)
+	}
 	return plain, nil
 }
 
@@ -121,21 +170,21 @@ func (g *GCM) keystream(nonce []byte) *ctr {
 // tag is E(GHASH(additionalData, ciphertext) ⊕ lengths): the bit length of
 // the additional data in the low word, of the ciphertext in the middle one.
 // With bindNonce the nonce is the first block of the additional data.
-func (g *GCM) tag(nonce, additionalData, ciphertext []byte) []byte {
+func (g *GCM) tag(nonce, additionalData, ciphertext []byte, aadTail, tail int) []byte {
 	acc := make([]uint64, g.block.BlockSize()/8)
 	aadLen := uint64(len(additionalData))
 	// On Apple M-series cores GHASH over all-zero data runs measurably
 	// faster than over random data (internal/ctcheck); the flag removes it.
 	subtle.WithDataIndependentTiming(func() {
 		if g.bindNonce {
-			g.absorb(acc, nonce)
+			g.absorb(acc, nonce, 0)
 			aadLen += uint64(len(nonce))
 		}
-		g.absorb(acc, additionalData)
-		g.absorb(acc, ciphertext)
+		g.absorb(acc, additionalData, aadTail)
+		g.absorb(acc, ciphertext, tail)
 	})
-	acc[0] ^= aadLen << 3
-	acc[len(acc)/2] ^= uint64(len32(len(ciphertext))) << 3
+	acc[0] ^= aadLen<<3 - uint64((-aadTail)&7)
+	acc[len(acc)/2] ^= uint64(len32(len(ciphertext)))<<3 - uint64((-tail)&7)
 	buf := make([]byte, g.block.BlockSize())
 	putWordsLE(buf, acc)
 	clear(acc)
@@ -143,13 +192,19 @@ func (g *GCM) tag(nonce, additionalData, ciphertext []byte) []byte {
 	return buf
 }
 
-func (g *GCM) absorb(acc []uint64, data []byte) {
+func (g *GCM) absorb(acc []uint64, data []byte, tail int) {
 	n := g.block.BlockSize()
 	block := make([]byte, n)
 	for off := 0; off < len(data); off += n {
 		end := min(off+n, len(data))
 		clear(block)
 		copy(block, data[off:end])
+		if end == len(data) && tail != 0 {
+			block[end-off-1] &= 0xff << (8 - tail)
+			block[end-off-1] |= 0x80 >> tail
+		} else if end-off < n {
+			block[end-off] = 0x80
+		}
 		for i := range acc {
 			acc[i] ^= binary.LittleEndian.Uint64(block[i*8:])
 		}

@@ -258,20 +258,20 @@ func TestKalyna128GCMOpenForgery(t *testing.T) {
 		}))
 }
 
-// TestKalyna128Unwrap times unwrapping a secret 32-byte key, whose last
-// bytes Unwrap compares against every padding.
+// TestKalyna128Unwrap times unwrapping a secret 32-byte KW-p key, whose last
+// bytes UnwrapPadded compares against every padding.
 func TestKalyna128Unwrap(t *testing.T) {
 	b := kalyna128(1).b
 	check(t, Run(samples,
 		func(class int) []byte {
-			wrapped, err := kalyna.Wrap(b, secret(class, 32))
+			wrapped, err := kalyna.WrapPadded(b, secret(class, 32))
 			if err != nil {
 				panic(err)
 			}
 			return wrapped
 		},
 		func(wrapped []byte) {
-			if _, err := kalyna.Unwrap(b, wrapped); err != nil {
+			if _, err := kalyna.UnwrapPadded(b, wrapped); err != nil {
 				panic(err)
 			}
 		}))
