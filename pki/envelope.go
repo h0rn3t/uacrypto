@@ -15,7 +15,7 @@ import (
 	"slices"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/gost34311"
 	"github.com/h0rn3t/uacrypto/kupyna"
 )
@@ -101,9 +101,9 @@ func EncryptEnvelopedData(random io.Reader, content []byte, key *dstu4145.Privat
 	if !sender.belongsTo(key) {
 		return nil, errors.New("pki: the key does not belong to the sender certificate")
 	}
-	cek := make([]byte, gost28147.KeySize)
+	cek := make([]byte, dstu9311.KeySize)
 	defer clear(cek)
-	params := gost28147Params{IV: make([]byte, gost28147.BlockSize), DKE: gost28147.PackDKE(sender.DKE)}
+	params := gost28147Params{IV: make([]byte, dstu9311.BlockSize), DKE: dstu9311.PackDKE(sender.DKE)}
 	if _, err := io.ReadFull(random, cek); err != nil {
 		return nil, fmt.Errorf("pki: content key: %w", err)
 	}
@@ -121,13 +121,13 @@ func EncryptEnvelopedData(random io.Reader, content []byte, key *dstu4145.Privat
 		ed.RecipientInfos = append(ed.RecipientInfos, ri)
 	}
 
-	block, err := gost28147.NewCipher(cek, sender.DKE)
+	block, err := dstu9311.NewCipher(cek, sender.DKE)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
 	encrypted := make([]byte, len(content))
 	cipher.NewCFBEncrypter(block, params.IV).XORKeyStream(encrypted, content) //nolint:staticcheck // SA1019: the mode of Ukrainian envelopes
-	gost28147.Destroy(block)
+	dstu9311.Destroy(block)
 	der, err := asn1.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("pki: GOST 28147-89 parameters: %w", err)
@@ -182,7 +182,7 @@ func keyAgreeRecipient(random io.Reader, key *dstu4145.PrivateKey, cert, recipie
 		return asn1.RawValue{}, fmt.Errorf("originator: %w", err)
 	}
 
-	ukm, wrapIVRandom := make([]byte, ukmSize), make([]byte, gost28147.BlockSize)
+	ukm, wrapIVRandom := make([]byte, ukmSize), make([]byte, dstu9311.BlockSize)
 	if _, err := io.ReadFull(random, ukm); err != nil {
 		return asn1.RawValue{}, fmt.Errorf("UKM: %w", err)
 	}
@@ -472,20 +472,20 @@ func deriveEnvelopeKEK(key *dstu4145.PrivateKey, remote *dstu4145.PublicKey, ukm
 // gost28147Wrap wraps the 32-byte cek under kek with GOST28147Wrap and the
 // 8-byte iv: the 4-byte GOST 28147-89 MAC of cek, cek||MAC encrypted in CFB
 // with iv, iv and that reversed, and the 44 bytes encrypted in CFB with wrapIV.
-func gost28147Wrap(kek, cek, iv []byte, sbox gost28147.Sbox) ([]byte, error) {
-	if len(cek) != gost28147.KeySize || len(iv) != gost28147.BlockSize {
+func gost28147Wrap(kek, cek, iv []byte, sbox dstu9311.Sbox) ([]byte, error) {
+	if len(cek) != dstu9311.KeySize || len(iv) != dstu9311.BlockSize {
 		return nil, errors.New("pki: GOST28147Wrap of a key or IV of the wrong size")
 	}
-	block, err := gost28147.NewCipher(kek, sbox)
+	block, err := dstu9311.NewCipher(kek, sbox)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	defer gost28147.Destroy(block)
-	mac, err := gost28147.NewMAC(kek, sbox, 4)
+	defer dstu9311.Destroy(block)
+	mac, err := dstu9311.NewMAC(kek, sbox, 4)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	defer gost28147.Destroy(mac)
+	defer dstu9311.Destroy(mac)
 	mac.Write(cek)
 	w := slices.Concat(iv, cek, mac.Sum(nil))
 	cipher.NewCFBEncrypter(block, iv).XORKeyStream(w[len(iv):], w[len(iv):]) //nolint:staticcheck // SA1019: GOST28147Wrap is built on CFB
@@ -495,26 +495,26 @@ func gost28147Wrap(kek, cek, iv []byte, sbox gost28147.Sbox) ([]byte, error) {
 }
 
 // gost28147Unwrap reverses gost28147Wrap and checks the MAC of the key.
-func gost28147Unwrap(kek, wrapped []byte, sbox gost28147.Sbox) ([]byte, error) {
-	if len(wrapped) != gost28147.BlockSize+gost28147.KeySize+4 {
+func gost28147Unwrap(kek, wrapped []byte, sbox dstu9311.Sbox) ([]byte, error) {
+	if len(wrapped) != dstu9311.BlockSize+dstu9311.KeySize+4 {
 		return nil, fmt.Errorf("pki: wrapped key of %d bytes", len(wrapped))
 	}
-	block, err := gost28147.NewCipher(kek, sbox)
+	block, err := dstu9311.NewCipher(kek, sbox)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	defer gost28147.Destroy(block)
+	defer dstu9311.Destroy(block)
 	w := make([]byte, len(wrapped))
 	cipher.NewCFBDecrypter(block, wrapIV).XORKeyStream(w, wrapped) //nolint:staticcheck // SA1019: GOST28147Wrap is built on CFB
 	slices.Reverse(w)
-	iv, rest := w[:gost28147.BlockSize], w[gost28147.BlockSize:]
+	iv, rest := w[:dstu9311.BlockSize], w[dstu9311.BlockSize:]
 	cipher.NewCFBDecrypter(block, iv).XORKeyStream(rest, rest) //nolint:staticcheck // SA1019: GOST28147Wrap is built on CFB
-	cek, sum := rest[:gost28147.KeySize], rest[gost28147.KeySize:]
-	mac, err := gost28147.NewMAC(kek, sbox, 4)
+	cek, sum := rest[:dstu9311.KeySize], rest[dstu9311.KeySize:]
+	mac, err := dstu9311.NewMAC(kek, sbox, 4)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	defer gost28147.Destroy(mac)
+	defer dstu9311.Destroy(mac)
 	mac.Write(cek)
 	if subtle.ConstantTimeCompare(mac.Sum(nil), sum) != 1 {
 		return nil, errors.New("pki: the wrapped key does not match its MAC")

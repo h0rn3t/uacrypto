@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 // certIDHashes are the hashes of a CertID that Bouncy Castle matches,
@@ -44,7 +44,7 @@ func certIDHash(alg asn1.ObjectIdentifier) (hash.Hash, error) {
 	if h, ok := certIDHashes[alg.String()]; ok {
 		return h(), nil
 	}
-	return newHash(alg, gost28147.DKE1())
+	return newHash(alg, dstu9311.DKE1())
 }
 
 // An OCSPCertID names a certificate in an OCSP request (RFC 6960, 4.1.1):

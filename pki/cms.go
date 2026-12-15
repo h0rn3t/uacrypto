@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 var (
@@ -555,7 +555,7 @@ func signContent(random io.Reader, contentType asn1.ObjectIdentifier, content []
 	if opts.GOST34311 {
 		digestAlg, signatureAlg = oidGOST34311, oidDSTU4145LE
 	}
-	digest := func(data []byte, dke gost28147.Sbox) ([]byte, error) {
+	digest := func(data []byte, dke dstu9311.Sbox) ([]byte, error) {
 		h, err := newHash(digestAlg, dke)
 		if err != nil {
 			return nil, err
@@ -569,7 +569,7 @@ func signContent(random io.Reader, contentType asn1.ObjectIdentifier, content []
 		return nil, err
 	}
 	// Ukrainian tools hash the certificate with ДКЕ №1 whatever the key's DKE
-	certHash, err := digest(cert.Raw, gost28147.DKE1())
+	certHash, err := digest(cert.Raw, dstu9311.DKE1())
 	if err != nil {
 		return nil, err
 	}

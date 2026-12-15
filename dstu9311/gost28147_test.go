@@ -1,4 +1,4 @@
-package gost28147
+package dstu9311
 
 import (
 	"bytes"

@@ -1,4 +1,4 @@
-package gost28147
+package dstu9311
 
 import (
 	"crypto/cipher"
@@ -26,10 +26,10 @@ const (
 // with the rest, so a message may be split anywhere. The same call decrypts.
 func NewCTR(block cipher.Block, iv []byte) (cipher.Stream, error) {
 	if block == nil || block.BlockSize() != BlockSize {
-		return nil, errors.New("gost28147: CTR needs an 8-byte block cipher")
+		return nil, errors.New("dstu9311: CTR needs an 8-byte block cipher")
 	}
 	if len(iv) != BlockSize {
-		return nil, fmt.Errorf("gost28147: CTR IV is %d bytes, want %d", len(iv), BlockSize)
+		return nil, fmt.Errorf("dstu9311: CTR IV is %d bytes, want %d", len(iv), BlockSize)
 	}
 	c := &ctr{block: block, used: BlockSize}
 	block.Encrypt(c.counter[:], iv)
@@ -45,7 +45,7 @@ type ctr struct {
 
 func (c *ctr) XORKeyStream(dst, src []byte) {
 	if len(dst) < len(src) {
-		panic("gost28147: CTR output smaller than input")
+		panic("dstu9311: CTR output smaller than input")
 	}
 	for len(src) > 0 {
 		if c.used == BlockSize {
@@ -84,7 +84,7 @@ func (c *ctr) next() {
 // MACed as that block alone.
 func NewMAC(key []byte, sbox Sbox, size int) (hash.Hash, error) {
 	if size < 1 || size > BlockSize {
-		return nil, fmt.Errorf("gost28147: MAC size %d, want 1..%d", size, BlockSize)
+		return nil, fmt.Errorf("dstu9311: MAC size %d, want 1..%d", size, BlockSize)
 	}
 	b, err := NewCipher(key, sbox)
 	if err != nil {

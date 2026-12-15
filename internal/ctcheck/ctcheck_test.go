@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/kalyna"
 	"github.com/h0rn3t/uacrypto/kupyna"
 	"github.com/h0rn3t/uacrypto/strumok"
@@ -166,14 +166,14 @@ func TestKupyna256(t *testing.T) {
 }
 
 func TestGOST28147Encrypt(t *testing.T) {
-	sbox := gost28147.DKE1()
+	sbox := dstu9311.DKE1()
 	check(t, Run(samples,
 		func(class int) blockInput {
-			b, err := gost28147.NewCipher(secret(class, gost28147.KeySize), sbox)
+			b, err := dstu9311.NewCipher(secret(class, dstu9311.KeySize), sbox)
 			if err != nil {
 				panic(err)
 			}
-			return blockInput{b: b, src: secret(class, gost28147.BlockSize), dst: make([]byte, gost28147.BlockSize)}
+			return blockInput{b: b, src: secret(class, dstu9311.BlockSize), dst: make([]byte, dstu9311.BlockSize)}
 		},
 		func(in blockInput) { in.b.Encrypt(in.dst, in.src) }))
 }

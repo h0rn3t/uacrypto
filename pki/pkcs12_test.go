@@ -16,7 +16,7 @@ import (
 	"testing"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/gost34311"
 	"github.com/h0rn3t/uacrypto/pki"
 )
@@ -101,7 +101,7 @@ func TestParsePKCS8KeyAgreementKey(t *testing.T) {
 	params := mustMarshal(t, struct {
 		Curve asn1.ObjectIdentifier
 		DKE   []byte
-	}{curveOID, gost28147.PackDKE(gost28147.DKE1())})
+	}{curveOID, dstu9311.PackDKE(dstu9311.DKE1())})
 	// d = 0x0102: little-endian 02 01 00…00, every bit of it reversed
 	bits := make([]byte, 32)
 	bits[30], bits[31] = 0x80, 0x40
@@ -338,13 +338,13 @@ func TestDecryptPKCS8PrivateKeyForms(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			block, err := gost28147.NewCipher(key, gost28147.DKE1())
+			block, err := dstu9311.NewCipher(key, dstu9311.DKE1())
 			if err != nil {
 				t.Fatal(err)
 			}
 			stream := cipher.NewCFBEncrypter(block, p.Scheme.Params.IV) //nolint:staticcheck // SA1019: the mode of the key files
 			if gamma {
-				if stream, err = gost28147.NewCTR(block, p.Scheme.Params.IV); err != nil {
+				if stream, err = dstu9311.NewCTR(block, p.Scheme.Params.IV); err != nil {
 					t.Fatal(err)
 				}
 				p.Scheme.Algorithm = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 1, 1, 2}

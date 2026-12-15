@@ -1,4 +1,4 @@
-package gost28147
+package dstu9311
 
 import "fmt"
 
@@ -115,7 +115,7 @@ var gost34311Example = [64]byte{
 // №114 sets it out. Appendix 1 is [DKE1].
 func DKE1Appendix(n int) (Sbox, error) {
 	if n < 1 || n > 1+len(dke1Appendices) {
-		return Sbox{}, fmt.Errorf("gost28147: no appendix %d to Instruction №114, want 1..%d", n, 1+len(dke1Appendices))
+		return Sbox{}, fmt.Errorf("dstu9311: no appendix %d to Instruction №114, want 1..%d", n, 1+len(dke1Appendices))
 	}
 	if n == 1 {
 		return DKE1(), nil

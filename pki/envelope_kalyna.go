@@ -12,7 +12,7 @@ import (
 	"slices"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/kalyna"
 )
 
@@ -96,7 +96,7 @@ func kalynaRecipient(random io.Reader, cert *x509.Certificate, cek, wrap []byte)
 		return asn1.RawValue{}, fmt.Errorf("ephemeral key: %w", err)
 	}
 	defer key.Destroy()
-	spki, err := MarshalPublicKey(&PublicKey{Key: key.Public(), DKE: gost28147.DKE1()})
+	spki, err := MarshalPublicKey(&PublicKey{Key: key.Public(), DKE: dstu9311.DKE1()})
 	if err != nil {
 		return asn1.RawValue{}, err
 	}

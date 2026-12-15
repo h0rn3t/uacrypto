@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/gost34311"
 	"github.com/h0rn3t/uacrypto/pki"
 )
@@ -35,7 +35,7 @@ func newKey(t *testing.T) *dstu4145.PrivateKey {
 
 func marshalKey(t *testing.T, key *dstu4145.PrivateKey) []byte {
 	t.Helper()
-	spki, err := pki.MarshalPublicKey(&pki.PublicKey{Key: key.Public(), DKE: gost28147.DKE1()})
+	spki, err := pki.MarshalPublicKey(&pki.PublicKey{Key: key.Public(), DKE: dstu9311.DKE1()})
 	if err != nil {
 		t.Fatalf("MarshalPublicKey() error = %v", err)
 	}
@@ -67,7 +67,7 @@ func TestMarshalPublicKey(t *testing.T) {
 	}
 
 	// a DKE other than ДКЕ №1 is kept
-	other := gost28147.DKE1()
+	other := dstu9311.DKE1()
 	other[0][0], other[0][1] = other[0][1], other[0][0]
 	spki, err := pki.MarshalPublicKey(&pki.PublicKey{Key: key.Public(), DKE: other})
 	if err != nil {

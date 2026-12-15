@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/pki"
 )
 
@@ -173,7 +173,7 @@ func TestParsePublicKeyNamedCurve(t *testing.T) {
 		if got := k.Key.Bytes(); !bytes.Equal(got, want) {
 			t.Errorf("%s: ParsePublicKey key = %x, want %x", name, got, want)
 		}
-		if k.DKE != gost28147.DKE1() {
+		if k.DKE != dstu9311.DKE1() {
 			t.Errorf("%s: ParsePublicKey DKE = %v, want DKE1 when the parameters omit it", name, k.DKE)
 		}
 	}

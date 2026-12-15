@@ -2,12 +2,12 @@
 
 ## cryptonite
 
-The DSTU 7624 modes of `kalyna` and the GOST 28147-89 modes and S-box tables of `gost28147`
+The DSTU 7624 modes of `kalyna` and the GOST 28147-89 modes and S-box tables of `dstu9311`
 follow the certified cryptonite library of PrivatBank IT
 (<https://github.com/privat-it/cryptonite>, `src/cryptonite/c/dstu7624.c`,
 `src/cryptonite/c/gost28147.c`), the key files of `pki/pkcs12.go` follow its storage
 (`src/storage/c/file/pkcs5.c`, `pkcs8.c`, `pkcs12_utils_internal.c`), and
-`kalyna/testdata/dstu7624.json`, the vectors of `gost28147/modes_test.go` and
+`kalyna/testdata/dstu7624.json`, the vectors of `dstu9311/modes_test.go` and
 `pki/testdata/iit-123456.pfx` (`src/storageUtest/resources/pkcs12_by_iit(123456).pfx`) come from
 its tests (`src/cryptoniteAtest`, `src/cryptoniteUtest`, `src/storageUtest`), under this license:
 

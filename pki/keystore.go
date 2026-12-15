@@ -13,7 +13,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/gost34311"
 )
 
@@ -81,7 +81,7 @@ func decryptIITStore(params, body []byte, password string) ([]byte, error) {
 		return nil, fmt.Errorf("pki: Key-6 store parameters: %w", err)
 	}
 	ciphertext := append(bytes.Clone(body), p.Pad...)
-	if len(p.MAC) != 4 || len(p.Pad) >= gost28147.BlockSize || len(body) == 0 || len(ciphertext)%gost28147.BlockSize != 0 {
+	if len(p.MAC) != 4 || len(p.Pad) >= dstu9311.BlockSize || len(body) == 0 || len(ciphertext)%dstu9311.BlockSize != 0 {
 		return nil, fmt.Errorf("pki: Key-6 store of %d bytes with a tail of %d and a check value of %d", len(body), len(p.Pad), len(p.MAC))
 	}
 	// GOST 34.311 of the password, then of the hash: 10000 hashes in all.
@@ -89,15 +89,15 @@ func decryptIITStore(params, body []byte, password string) ([]byte, error) {
 	for range 10000 - 1 {
 		key = gost34311.Sum(key[:])
 	}
-	block, err := gost28147.NewCipher(key[:], gost28147.DKE1())
+	block, err := dstu9311.NewCipher(key[:], dstu9311.DKE1())
 	clear(key[:])
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	for i := 0; i < len(ciphertext); i += gost28147.BlockSize {
+	for i := 0; i < len(ciphertext); i += dstu9311.BlockSize {
 		block.Decrypt(ciphertext[i:], ciphertext[i:])
 	}
-	gost28147.Destroy(block)
+	dstu9311.Destroy(block)
 	pkcs8 := ciphertext[:len(body)]
 	if unmarshal(pkcs8, new(asn1.RawValue)) != nil {
 		return nil, ErrIncorrectPassword

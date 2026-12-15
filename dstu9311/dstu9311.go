@@ -1,4 +1,4 @@
-package gost28147
+package dstu9311
 
 import (
 	"crypto/cipher"
@@ -21,7 +21,7 @@ import (
 // caller's own protocol.
 
 // ErrMACMismatch is returned when a MAC does not match the data it covers.
-var ErrMACMismatch = errors.New("gost28147: MAC mismatch")
+var ErrMACMismatch = errors.New("dstu9311: MAC mismatch")
 
 // MACBits returns the MAC of DSTU 9311:2024, 8.3: the high macBits bits of N1
 // after the message of msgBits bits went through 16 rounds block by block,
@@ -32,13 +32,13 @@ var ErrMACMismatch = errors.New("gost28147: MAC mismatch")
 // one block, 65 bits at least; NewMAC also MACs shorter ones.
 func MACBits(key []byte, sbox Sbox, msg []byte, msgBits, macBits int) ([]byte, error) {
 	if msgBits <= 8*BlockSize {
-		return nil, fmt.Errorf("gost28147: MAC of a %d-bit message, DSTU 9311:2024 needs more than %d", msgBits, 8*BlockSize)
+		return nil, fmt.Errorf("dstu9311: MAC of a %d-bit message, DSTU 9311:2024 needs more than %d", msgBits, 8*BlockSize)
 	}
 	if len(msg) != (msgBits+7)/8 {
-		return nil, fmt.Errorf("gost28147: %d-bit message in %d bytes, want %d", msgBits, len(msg), (msgBits+7)/8)
+		return nil, fmt.Errorf("dstu9311: %d-bit message in %d bytes, want %d", msgBits, len(msg), (msgBits+7)/8)
 	}
 	if macBits < 1 || macBits > 32 {
-		return nil, fmt.Errorf("gost28147: MAC of %d bits, want 1..32", macBits)
+		return nil, fmt.Errorf("dstu9311: MAC of %d bits, want 1..32", macBits)
 	}
 	h, err := NewMAC(key, sbox, 4)
 	if err != nil {
@@ -85,7 +85,7 @@ func VerifyMAC9311(key []byte, sbox Sbox, msg []byte, msgBits int, mac []byte, m
 func XORKeyStreamBits(s cipher.Stream, dst, src []byte, nbits int) {
 	n := (nbits + 7) / 8
 	if nbits < 0 || len(src) != n || len(dst) < n {
-		panic(fmt.Sprintf("gost28147: %d bits in %d bytes into %d", nbits, len(src), len(dst)))
+		panic(fmt.Sprintf("dstu9311: %d bits in %d bytes into %d", nbits, len(src), len(dst)))
 	}
 	full := nbits / 8
 	s.XORKeyStream(dst[:full], src[:full])
@@ -161,10 +161,10 @@ func DecryptWithMAC(key []byte, sbox Sbox, mode Mode, iv, header, ciphertext, ma
 // newStream returns the stream of mode and a function that destroys its key.
 func newStream(key []byte, sbox Sbox, mode Mode, iv []byte, decrypt bool) (cipher.Stream, func(), error) {
 	if mode != CTR && mode != CFB {
-		return nil, nil, fmt.Errorf("gost28147: mode %d", mode)
+		return nil, nil, fmt.Errorf("dstu9311: mode %d", mode)
 	}
 	if len(iv) != BlockSize {
-		return nil, nil, fmt.Errorf("gost28147: IV is %d bytes, want %d", len(iv), BlockSize)
+		return nil, nil, fmt.Errorf("dstu9311: IV is %d bytes, want %d", len(iv), BlockSize)
 	}
 	b, err := NewCipher(key, sbox)
 	if err != nil {

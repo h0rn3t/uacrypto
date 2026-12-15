@@ -11,7 +11,7 @@ import (
 	"io"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 // A CertificateRequest is a PKCS#10 certificate request (RFC 2986) as a CA
@@ -122,7 +122,7 @@ func (cr *CertificateRequest) CertificatePublicKey() ([]byte, error) {
 // (dstu4145le), as the IIT library writes requests. The template fields are
 // those of crypto/x509 except SignatureAlgorithm.
 func CreateCertificateRequest(random io.Reader, template *x509.CertificateRequest, key *dstu4145.PrivateKey) ([]byte, error) {
-	pub, err := MarshalPublicKey(&PublicKey{Key: key.Public(), DKE: gost28147.DKE1()})
+	pub, err := MarshalPublicKey(&PublicKey{Key: key.Public(), DKE: dstu9311.DKE1()})
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +154,7 @@ func CreateCertificateRequest(random io.Reader, template *x509.CertificateReques
 	if err != nil {
 		return nil, fmt.Errorf("pki: signature algorithm: %w", err)
 	}
-	signature, err := signDSTU(random, key, gost28147.DKE1(), info)
+	signature, err := signDSTU(random, key, dstu9311.DKE1(), info)
 	if err != nil {
 		return nil, err
 	}

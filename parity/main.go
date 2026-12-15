@@ -44,7 +44,7 @@ import (
 	"time"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/gost34311"
 	"github.com/h0rn3t/uacrypto/kalyna"
 	"github.com/h0rn3t/uacrypto/kupyna"
@@ -114,14 +114,14 @@ func generate(w io.Writer) error {
 	}
 
 	for range 300 {
-		key, plaintext := make([]byte, gost28147.KeySize), make([]byte, gost28147.BlockSize)
+		key, plaintext := make([]byte, dstu9311.KeySize), make([]byte, dstu9311.BlockSize)
 		_, _ = rng.Read(key) // ChaCha8.Read never fails
 		_, _ = rng.Read(plaintext)
-		block, err := gost28147.NewCipher(key, gost28147.DKE1())
+		block, err := dstu9311.NewCipher(key, dstu9311.DKE1())
 		if err != nil {
 			return err
 		}
-		ciphertext := make([]byte, gost28147.BlockSize)
+		ciphertext := make([]byte, dstu9311.BlockSize)
 		block.Encrypt(ciphertext, plaintext)
 		if _, err := fmt.Fprintln(w, "C", encode(key), encode(plaintext), encode(ciphertext)); err != nil {
 			return err
@@ -137,11 +137,11 @@ func generate(w io.Writer) error {
 		modeLengths = append(modeLengths, r.IntN(1024))
 	}
 	for _, n := range modeLengths {
-		key, iv, msg := make([]byte, gost28147.KeySize), make([]byte, gost28147.BlockSize), make([]byte, n)
+		key, iv, msg := make([]byte, dstu9311.KeySize), make([]byte, dstu9311.BlockSize), make([]byte, n)
 		_, _ = rng.Read(key) // ChaCha8.Read never fails
 		_, _ = rng.Read(iv)
 		_, _ = rng.Read(msg)
-		block, err := gost28147.NewCipher(key, gost28147.DKE1())
+		block, err := dstu9311.NewCipher(key, dstu9311.DKE1())
 		if err != nil {
 			return err
 		}
@@ -149,7 +149,7 @@ func generate(w io.Writer) error {
 		cipher.NewCFBEncrypter(block, iv).XORKeyStream(cfb, msg) //nolint:gosec,staticcheck // G407: iv comes from the seeded generator above; SA1019: the mode GOST 28147-89 defines
 		macs := make([]string, 0, 2)
 		for _, size := range []int{4, 8} {
-			m, err := gost28147.NewMAC(key, gost28147.DKE1(), size)
+			m, err := dstu9311.NewMAC(key, dstu9311.DKE1(), size)
 			if err != nil {
 				return err
 			}

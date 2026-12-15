@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/pki"
 )
 
@@ -35,7 +35,7 @@ func newEnvelopeParty(curve int, serial int64, name string) (envelopeParty, erro
 	if err != nil {
 		return envelopeParty{}, err
 	}
-	spki, err := pki.MarshalPublicKey(&pki.PublicKey{Key: key.Public(), DKE: gost28147.DKE1()})
+	spki, err := pki.MarshalPublicKey(&pki.PublicKey{Key: key.Public(), DKE: dstu9311.DKE1()})
 	if err != nil {
 		return envelopeParty{}, err
 	}

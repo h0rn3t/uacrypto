@@ -53,7 +53,7 @@ import (
 	"slices"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/gost34311"
 	"github.com/h0rn3t/uacrypto/kupyna"
 )
@@ -109,7 +109,7 @@ var (
 // GOST 34.311 uses to hash what the key signs.
 type PublicKey struct {
 	Key *dstu4145.PublicKey
-	DKE gost28147.Sbox // from the key parameters, ДКЕ №1 when they omit it
+	DKE dstu9311.Sbox // from the key parameters, ДКЕ №1 when they omit it
 }
 
 // ParsePublicKey parses a DER SubjectPublicKeyInfo with a DSTU 4145 key. A
@@ -138,9 +138,9 @@ func ParsePublicKey(der []byte) (*PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	dke := gost28147.DKE1()
+	dke := dstu9311.DKE1()
 	if params.DKE != nil {
-		if dke, err = gost28147.UnpackDKE(params.DKE); err != nil {
+		if dke, err = dstu9311.UnpackDKE(params.DKE); err != nil {
 			return nil, fmt.Errorf("pki: %w", err)
 		}
 	}
@@ -281,7 +281,7 @@ func signatureScheme(alg asn1.ObjectIdentifier) (digestAlg asn1.ObjectIdentifier
 }
 
 // newHash returns the hash of digest algorithm alg; GOST 34.311 uses dke.
-func newHash(alg asn1.ObjectIdentifier, dke gost28147.Sbox) (hash.Hash, error) {
+func newHash(alg asn1.ObjectIdentifier, dke dstu9311.Sbox) (hash.Hash, error) {
 	switch {
 	case alg.Equal(oidGOST34311):
 		h, err := gost34311.NewWithSbox(dke)

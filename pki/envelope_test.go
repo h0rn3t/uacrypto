@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/pki"
 )
 
@@ -66,7 +66,7 @@ func TestEnvelopeJkurwaVector(t *testing.T) {
 	}
 
 	notRandom := []byte("12345678901234567890123456789012")
-	cek, iv := notRandom, notRandom[:gost28147.BlockSize]
+	cek, iv := notRandom, notRandom[:dstu9311.BlockSize]
 	wrapped := mustHex(t, "ff047d15e162cda20abf2fef944b0881cff3c2f463c4e2ebe9ed1b336503b5f4f9066248799067666c5a2403")
 
 	kek, err := pki.EnvelopeKEK(sender, recipientPub.Key, notRandom)
@@ -84,7 +84,7 @@ func TestEnvelopeJkurwaVector(t *testing.T) {
 		t.Errorf("GOST28147Unwrap(KEK, encryptedKey) = %q, %v, want %q", got, err, cek)
 	}
 
-	block, err := gost28147.NewCipher(cek, senderPub.DKE)
+	block, err := dstu9311.NewCipher(cek, senderPub.DKE)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,18 +97,18 @@ func TestEnvelopeJkurwaVector(t *testing.T) {
 
 func TestGOST28147UnwrapTampered(t *testing.T) {
 	kek, cek := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
-	wrapped, err := pki.GOST28147Wrap(kek, cek, []byte("8 bytes!"), gost28147.DKE1())
+	wrapped, err := pki.GOST28147Wrap(kek, cek, []byte("8 bytes!"), dstu9311.DKE1())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range wrapped {
 		bad := bytes.Clone(wrapped)
 		bad[i] ^= 1
-		if got, err := pki.GOST28147Unwrap(kek, bad, gost28147.DKE1()); err == nil {
+		if got, err := pki.GOST28147Unwrap(kek, bad, dstu9311.DKE1()); err == nil {
 			t.Errorf("GOST28147Unwrap(wrapped key with byte %d flipped) = %x, want error", i, got)
 		}
 	}
-	if _, err := pki.GOST28147Unwrap(kek, wrapped[:43], gost28147.DKE1()); err == nil {
+	if _, err := pki.GOST28147Unwrap(kek, wrapped[:43], dstu9311.DKE1()); err == nil {
 		t.Error("GOST28147Unwrap(43 bytes) error = nil, want error")
 	}
 }
@@ -385,11 +385,11 @@ func TestDecryptEnvelopedDataForms(t *testing.T) {
 			if _, err := asn1.Unmarshal(ed.EncryptedContentInfo.Algorithm.Parameters.FullBytes, &params); err != nil {
 				t.Fatal(err)
 			}
-			block, err := gost28147.NewCipher(cek, senderPub.DKE)
+			block, err := dstu9311.NewCipher(cek, senderPub.DKE)
 			if err != nil {
 				t.Fatal(err)
 			}
-			stream, err := gost28147.NewCTR(block, params.IV)
+			stream, err := dstu9311.NewCTR(block, params.IV)
 			if err != nil {
 				t.Fatal(err)
 			}

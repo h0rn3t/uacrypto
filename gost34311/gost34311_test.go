@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 func sequence(n int) []byte {
@@ -59,7 +59,7 @@ func TestStandardExamples(t *testing.T) {
 		{"Suppose the original message has length = 50 bytes", "471aba57a60a770d3a76130635c1fbea4ef14de51f78b4ae57dd893b62f55208"},
 	}
 	for _, tt := range tests {
-		h, err := NewWithSbox(gost28147.GOST34311ExampleSbox())
+		h, err := NewWithSbox(dstu9311.GOST34311ExampleSbox())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestSumKeepsState(t *testing.T) {
 }
 
 func TestNewWithSbox(t *testing.T) {
-	h, err := NewWithSbox(gost28147.DKE1())
+	h, err := NewWithSbox(dstu9311.DKE1())
 	if err != nil {
 		t.Fatalf("NewWithSbox(DKE1()) error = %v", err)
 	}
@@ -142,7 +142,7 @@ func TestNewWithSbox(t *testing.T) {
 		t.Errorf("NewWithSbox(DKE1()) Sum(abc) = %s, want %s", got, vectors[1].want)
 	}
 
-	bad := gost28147.DKE1()
+	bad := dstu9311.DKE1()
 	bad[0][0] = 0x10
 	if _, err := NewWithSbox(bad); err == nil {
 		t.Error("NewWithSbox(S-box with value 16) error = nil, want error")

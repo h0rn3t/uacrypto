@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/gost34311"
 )
 
@@ -59,9 +59,9 @@ func newPRNG(seed []byte, now func() time.Time) *PRNG {
 // rekey sets the key and the state and encrypts the current time.
 func (g *PRNG) rekey(key, state []byte) {
 	if g.block != nil {
-		gost28147.Destroy(g.block)
+		dstu9311.Destroy(g.block)
 	}
-	g.block, _ = gost28147.NewCipher(key, gost28147.DKE1()) // a 32-byte key is always accepted
+	g.block, _ = dstu9311.NewCipher(key, dstu9311.DKE1()) // a 32-byte key is always accepted
 	copy(g.state[:], state)
 	g.start = g.state
 	binary.BigEndian.PutUint64(g.t[:], uint64(g.now().Unix())) //nolint:gosec // G115: two's complement, as cryptonite's (uint64_t)time(NULL)
@@ -121,7 +121,7 @@ func (g *PRNG) Read(p []byte) (n int, err error) {
 // are beyond its reach.
 func (g *PRNG) Destroy() {
 	if g.block != nil {
-		gost28147.Destroy(g.block)
+		dstu9311.Destroy(g.block)
 		g.block = nil
 	}
 	g.state, g.start, g.t = [8]byte{}, [8]byte{}, [8]byte{}

@@ -17,7 +17,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 	"github.com/h0rn3t/uacrypto/gost34311"
 )
 
@@ -77,27 +77,27 @@ type gost28147Params struct {
 // gost28147Decrypt decrypts data with key in mode, CFB or
 // gamma, with params: the DKE of params, ДКЕ №1 when they omit it.
 func gost28147Decrypt(mode asn1.ObjectIdentifier, params gost28147Params, key, data []byte) ([]byte, error) {
-	sbox := gost28147.DKE1()
+	sbox := dstu9311.DKE1()
 	if params.DKE != nil {
 		var err error
-		if sbox, err = gost28147.UnpackDKE(params.DKE); err != nil {
+		if sbox, err = dstu9311.UnpackDKE(params.DKE); err != nil {
 			return nil, fmt.Errorf("pki: %w", err)
 		}
 	}
-	if len(params.IV) != gost28147.BlockSize {
+	if len(params.IV) != dstu9311.BlockSize {
 		return nil, fmt.Errorf("pki: GOST 28147-89 IV of %d bytes", len(params.IV))
 	}
-	block, err := gost28147.NewCipher(key, sbox)
+	block, err := dstu9311.NewCipher(key, sbox)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	defer gost28147.Destroy(block)
+	defer dstu9311.Destroy(block)
 	var stream cipher.Stream
 	switch {
 	case mode.Equal(oidGOST28147CFB):
 		stream = cipher.NewCFBDecrypter(block, params.IV) //nolint:staticcheck // SA1019: the mode Ukrainian key files and envelopes use
 	case mode.Equal(oidGOST28147OFB):
-		if stream, err = gost28147.NewCTR(block, params.IV); err != nil {
+		if stream, err = dstu9311.NewCTR(block, params.IV); err != nil {
 			return nil, fmt.Errorf("pki: %w", err)
 		}
 	default:
@@ -142,7 +142,7 @@ func decryptPBES2(alg pkix.AlgorithmIdentifier, data []byte, password string) ([
 	if kdf.Params.Iterations < 1 || kdf.Params.Iterations > maxIterations {
 		return nil, fmt.Errorf("pki: PBKDF2 with %d iterations", kdf.Params.Iterations)
 	}
-	key, err := pbkdf2.Key(gost34311.New, password, kdf.Params.Salt, kdf.Params.Iterations, gost28147.KeySize)
+	key, err := pbkdf2.Key(gost34311.New, password, kdf.Params.Salt, kdf.Params.Iterations, dstu9311.KeySize)
 	if err != nil {
 		return nil, fmt.Errorf("pki: PBKDF2: %w", err)
 	}
@@ -174,8 +174,8 @@ func EncryptPKCS8PrivateKey(random io.Reader, pkcs8 []byte, password string, ite
 	params.KDF.Params.Iterations = iterations
 	params.KDF.Params.PRF = pkix.AlgorithmIdentifier{Algorithm: oidHMACGOST34311, Parameters: asn1.NullRawValue}
 	params.Scheme.Algorithm = oidGOST28147CFB
-	params.Scheme.Params.IV = make([]byte, gost28147.BlockSize)
-	params.Scheme.Params.DKE = gost28147.PackDKE(gost28147.DKE1())
+	params.Scheme.Params.IV = make([]byte, dstu9311.BlockSize)
+	params.Scheme.Params.DKE = dstu9311.PackDKE(dstu9311.DKE1())
 	if _, err := io.ReadFull(random, params.KDF.Params.Salt); err != nil {
 		return nil, fmt.Errorf("pki: salt: %w", err)
 	}
@@ -183,18 +183,18 @@ func EncryptPKCS8PrivateKey(random io.Reader, pkcs8 []byte, password string, ite
 		return nil, fmt.Errorf("pki: IV: %w", err)
 	}
 
-	key, err := pbkdf2.Key(gost34311.New, password, params.KDF.Params.Salt, iterations, gost28147.KeySize)
+	key, err := pbkdf2.Key(gost34311.New, password, params.KDF.Params.Salt, iterations, dstu9311.KeySize)
 	if err != nil {
 		return nil, fmt.Errorf("pki: PBKDF2: %w", err)
 	}
-	block, err := gost28147.NewCipher(key, gost28147.DKE1())
+	block, err := dstu9311.NewCipher(key, dstu9311.DKE1())
 	clear(key)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
 	data := make([]byte, len(pkcs8))
 	cipher.NewCFBEncrypter(block, params.Scheme.Params.IV).XORKeyStream(data, pkcs8) //nolint:staticcheck // SA1019: the mode the key files use
-	gost28147.Destroy(block)
+	dstu9311.Destroy(block)
 
 	der, err := asn1.Marshal(params)
 	if err != nil {
@@ -553,7 +553,7 @@ func marshalIITPrivateKey(key *dstu4145.PrivateKey) ([]byte, error) {
 	params, err := asn1.Marshal(struct {
 		Curve asn1.RawValue
 		DKE   []byte
-	}{asn1.RawValue{FullBytes: curve}, gost28147.PackDKE(gost28147.DKE1())})
+	}{asn1.RawValue{FullBytes: curve}, dstu9311.PackDKE(dstu9311.DKE1())})
 	if err != nil {
 		return nil, fmt.Errorf("pki: DSTU 4145 parameters: %w", err)
 	}

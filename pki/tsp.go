@@ -15,7 +15,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 var (
@@ -87,7 +87,7 @@ func verifyTimeStamp(token, data []byte, certs []*x509.Certificate) (*TimeStamp,
 	if err := unmarshal(content, &info); err != nil {
 		return nil, nil, fmt.Errorf("pki: TSTInfo: %w", err)
 	}
-	h, err := newHash(info.Imprint.Algorithm.Algorithm, gost28147.DKE1())
+	h, err := newHash(info.Imprint.Algorithm.Algorithm, dstu9311.DKE1())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -117,7 +117,7 @@ func (c *TSAClient) TimeStamp(ctx context.Context, data []byte) (token []byte, t
 }
 
 func (c *TSAClient) timeStamp(ctx context.Context, alg asn1.ObjectIdentifier, data []byte) ([]byte, *TimeStamp, error) {
-	h, err := newHash(alg, gost28147.DKE1())
+	h, err := newHash(alg, dstu9311.DKE1())
 	if err != nil {
 		return nil, nil, err
 	}

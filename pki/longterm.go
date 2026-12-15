@@ -11,7 +11,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 // The CAdES-C and CAdES-X Long attributes of RFC 5126.
@@ -57,7 +57,7 @@ type revocationValues struct {
 // hashOf returns the OtherHash of data under the digest algorithm alg; GOST
 // 34.311 uses ДКЕ №1, as Ukrainian tools do.
 func hashOf(alg asn1.ObjectIdentifier, data []byte) (otherHash, error) {
-	h, err := newHash(alg, gost28147.DKE1())
+	h, err := newHash(alg, dstu9311.DKE1())
 	if err != nil {
 		return otherHash{}, err
 	}

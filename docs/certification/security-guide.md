@@ -40,7 +40,7 @@ seed, правил ініціалізації, розподілу потоків
 | Об'єкт | Завершення використання |
 |---|---|
 | `dstu4145.PrivateKey`, `gost3410.PrivateKey` | `key.Destroy()`; подальше підписання повертає помилку |
-| ГОСТ 28147, MAC | `gost28147.Destroy(v)` |
+| ГОСТ 28147, MAC | `dstu9311.Destroy(v)` |
 | блок «Калини» | `kalyna.Destroy(block)`; Encrypt/Decrypt після цього панікують |
 | потік «Струмка» | `strumok.Destroy(stream)`; стираються регістри, LFSR і частково використане слово гами; подальший XORKeyStream панікує |
 | PRNG ДСТУ | `prng.Destroy()` |

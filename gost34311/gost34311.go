@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"hash"
 
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 const (
@@ -26,7 +26,7 @@ const (
 )
 
 type digest struct {
-	sbox gost28147.Sbox
+	sbox dstu9311.Sbox
 	h    [32]byte // chaining value
 	sum  [32]byte // control sum of all blocks, a 256-bit little-endian integer
 	buf  [BlockSize]byte
@@ -35,12 +35,12 @@ type digest struct {
 }
 
 // New returns a GOST 34.311-95 hash.Hash with ДКЕ №1.
-func New() hash.Hash { return &digest{sbox: gost28147.DKE1()} }
+func New() hash.Hash { return &digest{sbox: dstu9311.DKE1()} }
 
 // NewWithSbox returns a GOST 34.311-95 hash.Hash with the given S-box. It
 // fails when the S-box is not a valid GOST 28147-89 table.
-func NewWithSbox(sbox gost28147.Sbox) (hash.Hash, error) {
-	if _, err := gost28147.NewCipher(make([]byte, gost28147.KeySize), sbox); err != nil {
+func NewWithSbox(sbox dstu9311.Sbox) (hash.Hash, error) {
+	if _, err := dstu9311.NewCipher(make([]byte, dstu9311.KeySize), sbox); err != nil {
 		return nil, fmt.Errorf("gost34311: %w", err)
 	}
 	return &digest{sbox: sbox}, nil
@@ -48,7 +48,7 @@ func NewWithSbox(sbox gost28147.Sbox) (hash.Hash, error) {
 
 // Sum returns the GOST 34.311-95 digest of data with ДКЕ №1.
 func Sum(data []byte) [Size]byte {
-	d := digest{sbox: gost28147.DKE1()}
+	d := digest{sbox: dstu9311.DKE1()}
 	_, _ = d.Write(data) // never returns an error
 	return d.checkSum()
 }
@@ -145,13 +145,13 @@ func (d *digest) compress(m *[32]byte) {
 			w[j] = u[j] ^ v[j]
 		}
 		key := p(w)
-		block, err := gost28147.NewCipher(key[:], d.sbox)
+		block, err := dstu9311.NewCipher(key[:], d.sbox)
 		if err != nil {
 			panic(err) // the S-box was checked by the constructor and the key is 32 bytes
 		}
 		block.Encrypt(s[8*i:], d.h[8*i:])
 		// The keys come from the message, a password under PBKDF2.
-		gost28147.Destroy(block)
+		dstu9311.Destroy(block)
 		clear(key[:])
 		clear(w[:])
 	}

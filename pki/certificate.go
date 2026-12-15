@@ -18,7 +18,7 @@ import (
 	"unicode"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/gost28147"
+	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 var (
@@ -59,8 +59,8 @@ func MarshalPublicKey(k *PublicKey) ([]byte, error) {
 		Curve asn1.ObjectIdentifier
 		DKE   []byte `asn1:"optional"`
 	}{Curve: curve}
-	if k.DKE != gost28147.DKE1() {
-		params.DKE = gost28147.PackDKE(k.DKE)
+	if k.DKE != dstu9311.DKE1() {
+		params.DKE = dstu9311.PackDKE(k.DKE)
 	}
 	rawParams, err := asn1.Marshal(params)
 	if err != nil {
@@ -190,7 +190,7 @@ func CreateCertificate(random io.Reader, template, parent *x509.Certificate, pub
 // crypto/x509 signed for a stand-in key: the signature algorithm, field alg
 // of the TBS, becomes dstu4145le, the fields of with replace theirs, and key
 // signs the GOST 34.311 hash of the TBS under dke.
-func resignDSTU(random io.Reader, der []byte, alg int, with map[int][]byte, key *dstu4145.PrivateKey, dke gost28147.Sbox) ([]byte, error) {
+func resignDSTU(random io.Reader, der []byte, alg int, with map[int][]byte, key *dstu4145.PrivateKey, dke dstu9311.Sbox) ([]byte, error) {
 	var signed struct {
 		TBS       asn1.RawValue
 		Algorithm asn1.RawValue
@@ -244,7 +244,7 @@ func replaceFields(body []byte, with map[int][]byte) ([]byte, error) {
 // signDSTU signs the GOST 34.311 hash of data under dke with key and returns
 // the signature as certificates, requests and OCSP responses carry it: r||s
 // little-endian in a DER OCTET STRING.
-func signDSTU(random io.Reader, key *dstu4145.PrivateKey, dke gost28147.Sbox, data []byte) ([]byte, error) {
+func signDSTU(random io.Reader, key *dstu4145.PrivateKey, dke dstu9311.Sbox, data []byte) ([]byte, error) {
 	h, err := newHash(oidGOST34311, dke)
 	if err != nil {
 		return nil, err
