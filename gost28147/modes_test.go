@@ -145,6 +145,46 @@ func TestMACPartialBlock(t *testing.T) {
 	}
 }
 
+// DSTU 9311:2024, 8.3 and scheme Б.10: a MAC of l bits is bits 32-l+1..32 of
+// N1, the high end of the 32-bit MAC. The wants are the trailing bytes of the
+// cryptonite MAC 7e4a9667 of TestMAC, N1 in little-endian order.
+func TestMACShort(t *testing.T) {
+	data := mustHex(t, "d1ce841aa50de523b0ab76646f0d1ee8ae02aa0c4e8eafb3")
+	for size, want := range map[int]string{1: "67", 2: "9667", 3: "4a9667"} {
+		h, err := NewMAC(mustHex(t, modeKey), GOST34311ExampleSbox(), size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Write(data)
+		if got := hex.EncodeToString(h.Sum(nil)); got != want {
+			t.Errorf("%d-byte MAC(%x) = %s, want %s", size, data, got, want)
+		}
+	}
+}
+
+// DSTU 9311:2024 defines the MAC for two blocks or more and has scheme Б.10
+// fail on fewer. cryptonite (privat-it/cryptonite 3618d34, gost28147_final_mac
+// and gost28147_final_mac8, run on 2026-12-15) and UAPKI fail on neither: the
+// empty message has the all-zero MAC and one block goes through 16 rounds.
+func TestMACUnderTwoBlocks(t *testing.T) {
+	key := mustHex(t, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+	tests := []struct{ msg, want string }{
+		{"", "0000000000000000"},
+		{"01", "4e35371bf8a6d38e"},
+		{"0102030405060708", "ec014d9cce164d03"},
+	}
+	for _, tt := range tests {
+		h, err := NewMAC(key, DKE1(), 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Write(mustHex(t, tt.msg))
+		if got := hex.EncodeToString(h.Sum(nil)); got != tt.want {
+			t.Errorf("MAC(%q) = %s, want %s", tt.msg, got, tt.want)
+		}
+	}
+}
+
 func TestCTRErrors(t *testing.T) {
 	if _, err := NewCTR(nil, make([]byte, BlockSize)); err == nil {
 		t.Error("NewCTR(nil block) error = nil, want an error")

@@ -10,10 +10,11 @@ import (
 	"math/bits"
 )
 
-// The constants GOST 28147-89 adds to the counter halves in gamma mode.
+// The constants C1 and C2 of DSTU 9311:2024 (appendix A) that gamma mode adds
+// to the counter halves.
 const (
-	ctrC1 = 0x01010101 // to the low word, modulo 2^32
-	ctrC2 = 0x01010104 // to the high word, modulo 2^32-1
+	ctrC1 = 0x01010104 // to the high word (N4), modulo 2^32-1
+	ctrC2 = 0x01010101 // to the low word (N3), modulo 2^32
 )
 
 // NewCTR returns GOST 28147-89 gamma mode ("гамування") over block, an
@@ -59,8 +60,8 @@ func (c *ctr) XORKeyStream(dst, src []byte) {
 // next advances the counter and encrypts it into the next keystream block.
 // The carry of the high word is added back without a branch.
 func (c *ctr) next() {
-	low := binary.LittleEndian.Uint32(c.counter[:4]) + ctrC1
-	high, carry := bits.Add32(binary.LittleEndian.Uint32(c.counter[4:]), ctrC2, 0)
+	low := binary.LittleEndian.Uint32(c.counter[:4]) + ctrC2
+	high, carry := bits.Add32(binary.LittleEndian.Uint32(c.counter[4:]), ctrC1, 0)
 	binary.LittleEndian.PutUint32(c.counter[:4], low)
 	binary.LittleEndian.PutUint32(c.counter[4:], high+carry)
 	c.block.Encrypt(c.gamma[:], c.counter[:])
@@ -69,10 +70,18 @@ func (c *ctr) next() {
 
 // NewMAC returns the GOST 28147-89 MAC ("імітовставка") under key and sbox as
 // a hash.Hash whose Sum is size bytes long, 1 through 8; 4 is usual, and
-// cryptonite and IIT offer 4 and 8. Each 8-byte block of the message is XORed
-// into the state, which then goes through the first 16 rounds of the cipher;
-// a partial last block is zero-padded. The MAC is the leading bytes of the
-// state, and an empty message has an all-zero MAC.
+// cryptonite and UAPKI offer 4 and 8. Each 8-byte block of the message is
+// XORed into the state, which then goes through the first 16 rounds of the
+// cipher; a partial last block is zero-padded. Sizes 1 through 4 are the
+// MAC of DSTU 9311:2024: the high 8·size bits of N1, the first half of the
+// state, so a shorter MAC is the trailing bytes of the 4-byte one. Sizes 5
+// through 8 extend it over the second half, as cryptonite's 8-byte MAC does;
+// the standard defines no MAC longer than 32 bits.
+//
+// DSTU 9311:2024 defines the MAC for messages of two blocks or more and
+// fails on shorter ones. NewMAC follows cryptonite and UAPKI instead: the
+// empty message has an all-zero MAC, and a message of one block or less is
+// MACed as that block alone.
 func NewMAC(key []byte, sbox Sbox, size int) (hash.Hash, error) {
 	if size < 1 || size > BlockSize {
 		return nil, fmt.Errorf("gost28147: MAC size %d, want 1..%d", size, BlockSize)
@@ -109,6 +118,10 @@ func (m *mac) Sum(b []byte) []byte {
 	state := m.state
 	if m.n != 0 {
 		m.c.macRounds(&state)
+	}
+	if m.size < 4 {
+		// The high bits of N1 (DSTU 9311:2024, 8.3): its trailing bytes.
+		return append(b, state[4-m.size:4]...)
 	}
 	return append(b, state[:m.size]...)
 }

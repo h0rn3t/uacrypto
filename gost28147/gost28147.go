@@ -4,6 +4,21 @@
 // cipher feedback and the MAC ([NewMAC]). The cipher feedback of GOST 28147-89
 // is the CFB of crypto/cipher over the block.
 //
+// DSTU 9311:2024 replaced ДСТУ ГОСТ 28147:2009 and keeps the algorithm. Its
+// strict form is [MACBits], [MAC9311] and [VerifyMAC9311] (a MAC of 1 to 32
+// bits, of messages longer than one block), [XORKeyStreamBits] (data of any
+// bit length) and [EncryptWithMAC] and [DecryptWithMAC]. [NewMAC] extends the
+// standard for compatibility with cryptonite and UAPKI: it MACs messages of
+// one block or less, which the standard rejects, and gives MACs of 5 to 8
+// bytes from the second half of the state, which the standard does not
+// define.
+//
+// DSTU 9311:2024 allows simple replacement, the cipher.Block itself, only in
+// the cases of 4.7 (5.2.6): encrypting keys, under a MAC, to send or store
+// them. Other data takes gamma mode or cipher feedback. The key and the
+// S-box are secret elements (4.7), the S-box a long-term one shared across a
+// network; [Destroy] wipes a key, not its S-box.
+//
 // The block cipher is a port of GOST28147Engine from Bouncy Castle and
 // produces the same output for the same key and S-box; the modes and the
 // tables of [DKE1Appendix] and [GOST34311ExampleSbox] follow the certified
