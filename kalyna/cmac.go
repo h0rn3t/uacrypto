@@ -89,8 +89,5 @@ func gmac(block cipher.Block, data []byte, tail, macSize int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := fitsUint32(len(data)); err != nil {
-		return nil, err
-	}
-	return g.tag(nil, data, nil, tail, 0)[:macSize], nil
+	return g.mac(data, tail)
 }

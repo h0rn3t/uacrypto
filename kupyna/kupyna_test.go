@@ -88,15 +88,15 @@ func TestMAC(t *testing.T) {
 		t.Errorf("MAC after Reset = %s, want %s", got, want)
 	}
 	for _, size := range []int{0, 16, 33} {
-		if _, err := NewMAC(sequence(size), size); err == nil {
-			t.Errorf("NewMAC(size %d) error = nil, want an error", size)
+		if h, err := NewMAC(sequence(size), size); err == nil || h != nil {
+			t.Errorf("NewMAC(size %d) = %v, %v; want nil, an error", size, h, err)
 		}
 	}
 	// В.3: the key is as long as the MAC. cryptonite also takes other lengths,
 	// as in its test_dstu7564_hmac with a 20-byte key.
 	for _, n := range []int{0, 20, 31, 33, 64} {
-		if _, err := NewMAC(sequence(n), Size256); err == nil {
-			t.Errorf("NewMAC(%d-byte key, %d) error = nil, want an error", n, Size256)
+		if h, err := NewMAC(sequence(n), Size256); err == nil || h != nil {
+			t.Errorf("NewMAC(%d-byte key, %d) = %v, %v; want nil, an error", n, Size256, h, err)
 		}
 	}
 }

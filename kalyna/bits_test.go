@@ -57,6 +57,76 @@ func TestStandardBitStreams(t *testing.T) {
 	equalHex(t, "В.4.3", ct, "243d9d00a33b204455b3b0")
 }
 
+// down returns n bytes counting down from top: top, top-1, ...
+func down(top, n int) []byte {
+	b := sequence(top-n+1, n)
+	slices.Reverse(b)
+	return b
+}
+
+// The CTR examples В.3.3-В.3.10 of DSTU 7624:2014, whose messages end in a
+// partial byte; the standard writes that byte as its leading hex digits.
+// The expected values are copied from the page images of the scan. CTR is
+// its own inverse, so each example is checked both ways.
+func TestStandardBitCTR(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		blockSize int
+		key, iv   []byte
+		in        []byte
+		bitLen    int
+		want      string
+	}{
+		{"В.3.3", 16, sequence(0, 32), sequence(0x20, 16), append(sequence(0x30, 32), 0x40), 259,
+			"9fe3921c0d2ec20161d1f80255e37466" + "82b7b42d4c2e4975b6f632421e2e5cfc" + "20"},
+		{"В.3.4", 16, down(0x1f, 32), down(0x2f, 16), append(append(down(0x5f, 32), down(0x3f, 8)...), 0x36), 327,
+			"87c649400b1ee022f260f5c58a539c56" + "0b8b0c9a4f2c5bfe325b1e35ec752157" + "0fd634d17b45701fc8"},
+		{"В.3.5", 32, sequence(0, 32), sequence(0x20, 32), append(sequence(0x40, 80), 0x80), 641,
+			"5ee17c749b751c91635bc0cffd0ea12f" + "4078695e9cc460aa28871f8dd3d479f5" +
+				"8be1e390cdf34b934c320bd34855092f" + "1fbe52f88546547921ec61ecab4e5e60" +
+				"86711ea79ddba33473e93005eecabf6e" + "80"},
+		{"В.3.6", 32, down(0x1f, 32), down(0x3f, 32), append(down(0x9f, 80), 0x4c), 646,
+			"808dc1c72af9ce35bff38047e9f60f1a" + "5e13744db361d4652c62a5c1d255e33d" +
+				"4984ff68cb981a008478ca3f518146a2" + "e27ee0b90f5c2c5d47052741bd7936e0" +
+				"b8e592f8928eaa115c94cdb8f845fb4d" + "dc"},
+		{"В.3.7", 32, sequence(0, 64), sequence(0x40, 32), append(sequence(0x60, 80), 0xa0), 643,
+			"de5d54b8abb189428f5e5ae27554c2df" + "b8353840d11275eafd97841a599b40b8" +
+				"c9c2fa992fd0e5398aa8637175873b5b" + "739b302f7d008fdae0750f7f0833fec8" +
+				"efd851d8dbb62a93673ce7009fd2d96c" + "40"},
+		{"В.3.8", 32, down(0x3f, 64), down(0x5f, 32), append(down(0xbf, 80), 0x68), 645,
+			"1a428306b0f9761138ff949ffa5e5303" + "320444f3066cf27cd0bbfacf6eb02c46" +
+				"e9b1e06fa25c66838694976f092970c7" + "939277e2bd5fa2afd6332bd4ded260dc" +
+				"ad1f43974057d97194dfbb6d6842b999" + "f0"},
+		{"В.3.9", 64, sequence(0, 64), sequence(0x40, 64), append(sequence(0x80, 96), 0xc0), 770,
+			"62460297673d5007c88fd7f14250d80f" + "102475116f3bb113858debbe8c50eff4" +
+				"e2a2bc11b656efc0bf9d4647ba94b502" + "f8af4627313ca3aaeacffc707ca72cd9" +
+				"a95b1cce08dc4dd4a8ea0765986103c2" + "1b7c0db0fbb602f279b1a00d5e4ffa18" + "80"},
+		{"В.3.10", 64, down(0x3f, 64), down(0x7f, 64), append(down(0xef, 96), 0x8e), 775,
+			"7f1794f4f58d160e59807a4b0bd7fdf2" + "0b021b678a0147f0f75b4a4bacfb45df" +
+				"84473bfca91a8ece8eb8b7404bf9f4cf" + "2aa7bd212ce53d870af9a4a203740fa9" +
+				"292a8084d01a27766f9db149f3400549" + "b150899bf78b6b238edf9ed6a4d47f96" + "de"},
+	} {
+		xor := func(data []byte) []byte {
+			t.Helper()
+			ctr, err := kalyna.NewCTR(newBlock(t, tt.blockSize, tt.key), tt.iv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := kalyna.XORKeyStreamBits(ctr, data, tt.bitLen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		got := xor(tt.in)
+		equalHex(t, tt.name, got, tt.want)
+		if back := xor(got); !bytes.Equal(back, tt.in) {
+			t.Errorf("%s reverse = %x, want %x", tt.name, back, tt.in)
+		}
+	}
+}
+
 func TestStandardBitMAC(t *testing.T) {
 	t.Parallel()
 	h, err := kalyna.CMACBits(mustCipher(t, 32, 32), sequence(32, 72), 570, 16)

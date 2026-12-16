@@ -4,6 +4,7 @@ import (
 	"crypto/cipher"
 	"crypto/subtle"
 	"encoding/binary"
+	"errors"
 	"fmt"
 )
 
@@ -14,8 +15,10 @@ type GCM struct {
 	block     cipher.Block
 	h         []uint64
 	reduction uint64
-	tagSize   int
+	tagSize   int  // bytes
+	tagMask   byte // of the last tag byte: clears the unused bits of a tag in bits
 	bindNonce bool
+	strict    bool // NewGCMStrict: no message with both parts empty
 }
 
 // NewGCM returns GCM as DSTU 7624 defines it and as its examples and the
@@ -27,17 +30,17 @@ type GCM struct {
 // plaintext has the same tag under every nonce. Systems that talk only to
 // themselves can use [NewGCMWithNonceAuth] instead.
 func NewGCM(block cipher.Block, tagSize int) (*GCM, error) {
-	return newGCM(block, tagSize, false)
+	return newGCMBytes(block, tagSize, false)
 }
 
 // NewGCMWithNonceAuth returns GCM that also authenticates the nonce, as the
 // first block of the additional data: its output is that of [NewGCM] given
 // nonce || additionalData. It does not interoperate with DSTU 7624 GCM.
 func NewGCMWithNonceAuth(block cipher.Block, tagSize int) (*GCM, error) {
-	return newGCM(block, tagSize, true)
+	return newGCMBytes(block, tagSize, true)
 }
 
-func newGCM(block cipher.Block, tagSize int, bindNonce bool) (*GCM, error) {
+func newGCMBytes(block cipher.Block, tagSize int, bindNonce bool) (*GCM, error) {
 	n, err := blockBytes(block)
 	if err != nil {
 		return nil, err
@@ -45,11 +48,49 @@ func newGCM(block cipher.Block, tagSize int, bindNonce bool) (*GCM, error) {
 	if tagSize < 8 || tagSize > n {
 		return nil, fmt.Errorf("kalyna: GCM tag size %d, want 8..%d", tagSize, n)
 	}
+	return newGCM(block, 8*tagSize, bindNonce, false)
+}
+
+func newGCM(block cipher.Block, tagBits int, bindNonce, strict bool) (*GCM, error) {
+	n, err := blockBytes(block)
+	if err != nil {
+		return nil, err
+	}
+	if tagBits < 64 || tagBits > 8*n {
+		return nil, fmt.Errorf("kalyna: GCM tag of %d bits, want 64..%d", tagBits, 8*n)
+	}
 	zero := make([]byte, n)
 	block.Encrypt(zero, zero)
 	h := wordsLE(zero)
 	clear(zero)
-	return &GCM{block: block, h: h, reduction: reductionPolynomial(n), tagSize: tagSize, bindNonce: bindNonce}, nil
+	return &GCM{
+		block:     block,
+		h:         h,
+		reduction: reductionPolynomial(n),
+		tagSize:   (tagBits + 7) / 8,
+		tagMask:   byte(0xff << ((8 - tagBits%8) % 8)),
+		bindNonce: bindNonce,
+		strict:    strict,
+	}, nil
+}
+
+// checkParts rejects, for NewGCMStrict, a message whose open and
+// confidential parts are both empty (12.1).
+func (g *GCM) checkParts(msgLen, aadLen int) error {
+	if g.strict && msgLen == 0 && aadLen == 0 {
+		return errors.New("kalyna: GCM of an empty message, 12.1 wants one bit at least")
+	}
+	return nil
+}
+
+// mac is the GMAC of data, tail as in absorb.
+func (g *GCM) mac(data []byte, tail int) ([]byte, error) {
+	if err := fitsBitLength(len(data)); err != nil {
+		return nil, err
+	}
+	tag := g.tag(nil, data, nil, tail, 0)[:g.tagSize]
+	tag[g.tagSize-1] &= g.tagMask
+	return tag, nil
 }
 
 // Seal encrypts plaintext and appends the tag. additionalData is
@@ -85,10 +126,13 @@ func (g *GCM) seal(nonce, plaintext, additionalData []byte, tail, aadTail int) (
 	if err := nonceLen(len(nonce), n); err != nil {
 		return nil, err
 	}
-	if err := fitsUint32(len(plaintext)); err != nil {
+	if err := g.checkParts(len(plaintext), len(additionalData)); err != nil {
 		return nil, err
 	}
-	if err := fitsUint32(len(additionalData)); err != nil {
+	if err := fitsBitLength(len(plaintext)); err != nil {
+		return nil, err
+	}
+	if err := fitsBitLength(len(additionalData)); err != nil {
 		return nil, err
 	}
 	gamma := g.keystream(nonce)
@@ -102,6 +146,7 @@ func (g *GCM) seal(nonce, plaintext, additionalData []byte, tail, aadTail int) (
 	out := make([]byte, len(body)+g.tagSize)
 	copy(out, body)
 	copy(out[len(body):], tag[:g.tagSize])
+	out[len(out)-1] &= g.tagMask
 	clear(tag)
 	return out, nil
 }
@@ -137,14 +182,18 @@ func (g *GCM) open(nonce, ciphertext, additionalData []byte, tail, aadTail int) 
 		return nil, ErrAuthentication
 	}
 	bodyLen := len(ciphertext) - g.tagSize
-	if err := fitsUint32(bodyLen); err != nil {
+	if err := g.checkParts(bodyLen, len(additionalData)); err != nil {
 		return nil, err
 	}
-	if err := fitsUint32(len(additionalData)); err != nil {
+	if err := fitsBitLength(bodyLen); err != nil {
+		return nil, err
+	}
+	if err := fitsBitLength(len(additionalData)); err != nil {
 		return nil, err
 	}
 	body := ciphertext[:bodyLen]
 	want := g.tag(nonce, additionalData, body, aadTail, tail)
+	want[g.tagSize-1] &= g.tagMask
 	match := subtle.ConstantTimeCompare(want[:g.tagSize], ciphertext[bodyLen:])
 	clear(want)
 	if match != 1 {
@@ -184,7 +233,7 @@ func (g *GCM) tag(nonce, additionalData, ciphertext []byte, aadTail, tail int) [
 		g.absorb(acc, ciphertext, tail)
 	})
 	acc[0] ^= aadLen<<3 - uint64((-aadTail)&7)
-	acc[len(acc)/2] ^= uint64(len32(len(ciphertext)))<<3 - uint64((-tail)&7)
+	acc[len(acc)/2] ^= uint64(len(ciphertext))<<3 - uint64((-tail)&7)
 	buf := make([]byte, g.block.BlockSize())
 	putWordsLE(buf, acc)
 	clear(acc)

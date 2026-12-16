@@ -5,11 +5,13 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"fmt"
-	"slices"
 )
 
+// bytesForBits rounds a positive bit length up without overflowing at MaxInt.
+func bytesForBits(bitLen int) int { return (bitLen-1)/8 + 1 }
+
 func checkBits(data []byte, bitLen int) error {
-	if bitLen < 1 || (bitLen-1)/8+1 != len(data) {
+	if bitLen < 1 || bytesForBits(bitLen) != len(data) {
 		return fmt.Errorf("kalyna: invalid length of %d bits in %d bytes", bitLen, len(data))
 	}
 	return nil
@@ -57,20 +59,23 @@ func UnwrapPaddedBits(block cipher.Block, wrapped []byte, bitLen int) ([]byte, e
 		return nil, err
 	}
 	defer clear(body)
-	size := (bitLen-1)/8 + 1
+	return unpadKey(body, bitLen, block.BlockSize())
+}
+
+// unpadKey returns the bitLen-bit key at the start of body, the unwrapped
+// blocks before the integrity block, after checking that the rest of body is
+// its length field and padding as WrapPaddedBits writes them.
+func unpadKey(body []byte, bitLen, n int) ([]byte, error) {
+	size := bytesForBits(bitLen)
 	if size > len(body) {
 		return nil, ErrAuthentication
 	}
-	want := paddedBits(body[:size], bitLen, block.BlockSize())
+	want := paddedBits(body[:size], bitLen, n)
 	defer clear(want)
 	if subtle.ConstantTimeCompare(body, want) != 1 {
 		return nil, ErrAuthentication
 	}
-	key := slices.Clone(body[:size])
-	if r := bitLen % 8; r != 0 {
-		key[size-1] &= 0xff << (8 - r)
-	}
-	return key, nil
+	return msbBits(body, bitLen), nil
 }
 
 // The length field begins immediately after the last key bit, possibly

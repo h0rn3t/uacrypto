@@ -12,8 +12,16 @@
 // non-byte-aligned inputs.
 //
 // DSTU 7624 OFB and CBC are the OFB and CBC of crypto/cipher over a Kalyna
-// block; CBC leaves the padding to the caller, and the standard's examples pad
-// with 80 00.... The CTR and CFB of crypto/cipher are other constructions.
+// block; a CBC message of any length is padded with [Pad] and unpadded with
+// [Unpad] (Б.2, Б.3). The CTR and CFB of crypto/cipher are other
+// constructions.
+//
+// The functions above also accept what UAPKI, cryptonite and IIT accept:
+// empty messages, MAC sizes in whole bytes, KW-p of any length and the UAPKI
+// form of KW-p. The strict profile of the standard is [WrapPaddedStrict],
+// [UnwrapPaddedStrict], [CMACStrict], [GMACStrict] and [NewGCMStrict]; CFB
+// and the CTR and OFB streams keep to it through their Bits methods, which
+// need one message bit at least (8.2).
 //
 // GCM and CCM require a nonce of exactly one block. DSTU 7624 GCM leaves the
 // nonce out of the tag; [NewGCMWithNonceAuth] authenticates it as well, for

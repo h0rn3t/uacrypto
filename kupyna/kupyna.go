@@ -1,13 +1,19 @@
 // Package kupyna implements the Kupyna hash function defined in
-// DSTU 7564:2014 with 256-, 384- and 512-bit digests.
+// DSTU 7564:2014 with 256-, 384- and 512-bit digests, and with [New] every
+// digest size of section 5, 8 through 512 bits.
 //
 // The implementation is a port of DSTU7564Digest from Bouncy Castle and
 // produces the same digests. [NewMAC] is the MAC of DSTU 7564 with a key.
+// Section 7 hashes messages of any number of bits: [SumBits] and [MACBits]
+// take them packed most significant bit first, as annex Б pads them.
 package kupyna
 
 import (
 	"encoding/binary"
+	"fmt"
 	"hash"
+	"io"
+	"math/bits"
 
 	"github.com/h0rn3t/uacrypto/internal/spn"
 )
@@ -29,13 +35,78 @@ type digest struct {
 	state   [16][8]byte
 	buf     [128]byte
 	nbuf    int
-	n       uint64 // message length in bytes
+	n       length
+}
+
+// length is a message length in bytes, wider than 64 bits so that it holds
+// the 2^96-1 bits of section 7. Longer messages wrap the length field.
+type length struct{ hi, lo uint64 }
+
+func (l *length) add(n int) {
+	var carry uint64
+	l.lo, carry = bits.Add64(l.lo, uint64(n), 0) //nolint:gosec // G115: a slice length is not negative
+	l.hi += carry
 }
 
 func newDigest(size int) *digest {
 	d := &digest{size: size}
 	d.Reset()
 	return d
+}
+
+// New returns Kupyna with a digest of size bytes, 1 through 64: the
+// 8·size-bit hash of section 5, the last size bytes of the output
+// transformation.
+func New(size int) (hash.Hash, error) {
+	if err := checkSize(size); err != nil {
+		return nil, err
+	}
+	return newDigest(size), nil
+}
+
+func checkSize(size int) error {
+	if size < 1 || size > Size512 {
+		return fmt.Errorf("kupyna: digest size %d, want 1..%d bytes", size, Size512)
+	}
+	return nil
+}
+
+// SumBits returns the Kupyna digest of size bytes, 1 through 64, of the
+// bitLen-bit message in data, (bitLen+7)/8 bytes packed most significant bit
+// first; the unused low bits of a partial last byte are ignored.
+func SumBits(size int, data []byte, bitLen int) ([]byte, error) {
+	if err := checkSize(size); err != nil {
+		return nil, err
+	}
+	if err := checkBits(len(data), bitLen); err != nil {
+		return nil, err
+	}
+	d := newDigest(size)
+	writeBits(d, data, bitLen%8)
+	return d.finish(bitLen % 8), nil
+}
+
+func checkBits(dataLen, bitLen int) error {
+	want := bitLen / 8
+	if bitLen%8 != 0 {
+		want++
+	}
+	if bitLen < 0 || want != dataLen {
+		return fmt.Errorf("kupyna: %d-bit message in %d bytes", bitLen, dataLen)
+	}
+	return nil
+}
+
+// writeBits writes data, whose last byte holds tail message bits when tail is
+// not zero, and in that byte the one bit that starts the padding.
+func writeBits(w io.Writer, data []byte, tail int) {
+	if tail == 0 {
+		_, _ = w.Write(data) // digest and mac writes never fail
+		return
+	}
+	last := len(data) - 1
+	_, _ = w.Write(data[:last])
+	_, _ = w.Write([]byte{data[last]&(0xff<<(8-tail)) | 0x80>>tail})
 }
 
 // New256 returns a Kupyna-256 hash.Hash.
@@ -59,7 +130,7 @@ func Sum512(data []byte) [Size512]byte { return [Size512]byte(sum(Size512, data)
 func sum(size int, data []byte) []byte {
 	d := newDigest(size)
 	_, _ = d.Write(data) // never returns an error
-	return d.finish()
+	return d.finish(0)
 }
 
 func (d *digest) Size() int      { return d.size }
@@ -77,7 +148,7 @@ func (d *digest) Reset() {
 func (d *digest) Write(p []byte) (int, error) {
 	written := len(p)
 	bs := d.BlockSize()
-	d.n += uint64(len(p))
+	d.n.add(len(p))
 	if d.nbuf > 0 {
 		k := copy(d.buf[d.nbuf:bs], p)
 		d.nbuf += k
@@ -98,15 +169,16 @@ func (d *digest) Write(p []byte) (int, error) {
 
 func (d *digest) Sum(b []byte) []byte {
 	final := *d
-	return append(b, final.finish()...)
+	return append(b, final.finish(0)...)
 }
 
-// finish pads the message (0x80, zeros, the 96-bit little-endian bit length),
-// processes the last blocks and applies the output transformation
-// state ⊕ P(state). The digest is the last size bytes of the result.
-func (d *digest) finish() []byte {
+// finish pads the message (a one bit, zeros, the 96-bit little-endian bit
+// length), processes the last blocks and applies the output transformation
+// state ⊕ P(state). The digest is the last size bytes of the result. tail is
+// as in padding.
+func (d *digest) finish(tailBits int) []byte {
 	bs := d.BlockSize()
-	tail := append(d.buf[:d.nbuf:d.nbuf], padding(d.n, bs)...)
+	tail := append(d.buf[:d.nbuf:d.nbuf], padding(d.n, tailBits, bs)...)
 	for off := 0; off < len(tail); off += bs {
 		d.block(tail[off : off+bs])
 	}
@@ -123,13 +195,25 @@ func (d *digest) finish() []byte {
 }
 
 // padding is what follows a message of n bytes to fill its last block of bs
-// bytes: 0x80, zeros and the 96-bit little-endian bit length.
-func padding(n uint64, bs int) []byte {
-	zeros := (bs - int((n+1+12)%uint64(bs))) % bs //nolint:gosec // G115: the remainder is below bs
-	tail := make([]byte, 1+zeros, 1+zeros+12)
-	tail[0] = 0x80
-	tail = binary.LittleEndian.AppendUint64(tail, n<<3)
-	return binary.LittleEndian.AppendUint32(tail, uint32(n>>61))
+// bytes: 0x80, zeros and the 96-bit little-endian bit length. When tail is
+// not zero, the last of the n bytes holds only tail message bits and already
+// the one bit (writeBits), so the padding starts with the zeros.
+func padding(n length, tail, bs int) []byte {
+	lead := 0
+	if tail == 0 {
+		lead = 1
+	}
+	// bs divides 2^64, so n.lo alone gives the remainder.
+	zeros := (bs - int((n.lo%uint64(bs)+uint64(lead)+12)%uint64(bs))) % bs //nolint:gosec // G115: the remainder is below bs
+	out := make([]byte, lead+zeros, lead+zeros+12)
+	if lead == 1 {
+		out[0] = 0x80
+	}
+	unused := uint64((8 - tail) % 8) //nolint:gosec // G115: tail is 0..7
+	lo, borrow := bits.Sub64(n.lo<<3, unused, 0)
+	hi := (n.hi<<3 | n.lo>>61) - borrow
+	out = binary.LittleEndian.AppendUint64(out, lo)
+	return binary.LittleEndian.AppendUint32(out, uint32(hi)) //nolint:gosec // G115: the field keeps 96 bits
 }
 
 // block is the compression function: state ⊕ P(state ⊕ m) ⊕ Q(m).

@@ -1,7 +1,10 @@
 package kupyna
 
 import (
+	"bytes"
 	"encoding/hex"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -51,45 +54,77 @@ func TestDSTU7564Permutations(t *testing.T) {
 	}
 }
 
-// The byte-oriented API cannot express these messages. Use the 128-byte
-// "padded" inputs from annex Б, including the delimiter and bit length.
+// The messages of annex Б whose length is not a whole number of bytes, given
+// to SumBits as they are, most significant bit first; the annex shows them
+// padded. Unused low bits of the last byte are set to show they are ignored.
 func TestDSTU7564BitMessages(t *testing.T) {
-	p1 := [128]byte{0xC0, 116: 1}
-	p33 := [128]byte{0, 0, 0xFF, 0, 0x40, 116: 0x21}
-	p510 := [128]byte{63: 0x3E, 116: 0xFE, 117: 0x01}
-	copy(p510[:], sequence(63))
-	p655 := [128]byte{116: 0x8F, 117: 0x02}
-	copy(p655[:], sequence(82))
+	m33 := []byte{0, 0, 0xFF, 0, 0x7F}
+	m510 := sequence(64)
+	m510[63] |= 0x03
+	m655 := sequence(82)
+	m655[81] |= 0x01
 
 	for _, tt := range []struct {
 		name   string
 		size   int
-		padded [128]byte
+		msg    []byte
+		bitLen int
 		want   string
 	}{
-		{"256 N=510", Size256, p510, "875C0023DAA0C077809FDD6A9672B49E03903BFF98EBE48740AE998C7BE3851E"},
-		{"256 N=655", Size256, p655, "4237D7DE1A00C4CC8037EDE9C54BA60D1C705CD1495DE19E5245BF3509DB59CE"},
-		{"384 N=1", Size384, p1, "801BA7ACEFFF771FC331690512D432EF031829EDF1705B487D90B8A333C29868F586B377BE9C92F08D63F79277C82221"},
-		{"384 N=33", Size384, p33, "B0331847CB0F28E0A7ECCBDF72386F492B8A07BD6AE6B4AF8C279F1C1E8D771CD033917FCDFD22EB20A0C4F663C3611D"},
-		{"512 N=510", Size512, p510, "2F3BBAC98E8771D6E3B8AA30153ABC4D0C2985E91DA1B5568FD1BDD705CCAB7EE8D95D2FC98BFA5322A241E09C896B58284C83F2488CF943E4B3DE43E05F0DEA"},
-		{"512 N=655", Size512, p655, "01B7BDA1DBA77D7379F53C2A498A390DE5E688A12BC75FEE9E010CB6FEBED3B9C7023931C74A7B55168A15047D5E2CB78A8B5CA2F75E05E80CA398030E02C7AA"},
+		{"256 N=510", Size256, m510, 510, "875C0023DAA0C077809FDD6A9672B49E03903BFF98EBE48740AE998C7BE3851E"},
+		{"256 N=655", Size256, m655, 655, "4237D7DE1A00C4CC8037EDE9C54BA60D1C705CD1495DE19E5245BF3509DB59CE"},
+		{"384 N=1", Size384, []byte{0xFF}, 1, "801BA7ACEFFF771FC331690512D432EF031829EDF1705B487D90B8A333C29868F586B377BE9C92F08D63F79277C82221"},
+		{"384 N=33", Size384, m33, 33, "B0331847CB0F28E0A7ECCBDF72386F492B8A07BD6AE6B4AF8C279F1C1E8D771CD033917FCDFD22EB20A0C4F663C3611D"},
+		{"512 N=510", Size512, m510, 510, "2F3BBAC98E8771D6E3B8AA30153ABC4D0C2985E91DA1B5568FD1BDD705CCAB7EE8D95D2FC98BFA5322A241E09C896B58284C83F2488CF943E4B3DE43E05F0DEA"},
+		{"512 N=655", Size512, m655, 655, "01B7BDA1DBA77D7379F53C2A498A390DE5E688A12BC75FEE9E010CB6FEBED3B9C7023931C74A7B55168A15047D5E2CB78A8B5CA2F75E05E80CA398030E02C7AA"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			d := newDigest(tt.size)
-			_, _ = d.Write(tt.padded[:])
-			// Apply the output transformation directly to avoid padding twice.
-			p := d.state
-			permuteP(p[:d.columns], d.rounds)
-			out := make([]byte, tt.size)
-			for i := range out {
-				j := d.BlockSize() - tt.size + i
-				out[i] = d.state[j/8][j%8] ^ p[j/8][j%8]
+			got, err := SumBits(tt.size, tt.msg, tt.bitLen)
+			if err != nil {
+				t.Fatalf("SumBits(%d, %x, %d) error = %v", tt.size, tt.msg, tt.bitLen, err)
 			}
-			if got := strings.ToUpper(hex.EncodeToString(out)); got != tt.want {
-				t.Errorf("hash = %s, want %s", got, tt.want)
+			if got := strings.ToUpper(hex.EncodeToString(got)); got != tt.want {
+				t.Errorf("SumBits(%d, %x, %d) = %s, want %s", tt.size, tt.msg, tt.bitLen, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSumBitsInvalid(t *testing.T) {
+	for _, tt := range []struct {
+		size   int
+		msg    []byte
+		bitLen int
+	}{
+		{Size256, nil, -1},
+		{Size256, []byte{0}, 0},
+		{Size256, []byte{0}, 9},
+		{Size256, []byte{0, 0}, 8},
+		{0, nil, 0},
+		{65, nil, 0},
+	} {
+		if _, err := SumBits(tt.size, tt.msg, tt.bitLen); err == nil {
+			t.Errorf("SumBits(%d, %x, %d) error = nil, want error", tt.size, tt.msg, tt.bitLen)
+		}
+	}
+}
+
+// Every digest size of section 5, 8 through 512 bits in steps of 8.
+func TestNewSizes(t *testing.T) {
+	for size := 1; size <= 64; size++ {
+		h, err := New(size)
+		if err != nil {
+			t.Fatalf("New(%d) error = %v", size, err)
+		}
+		if h.Size() != size {
+			t.Errorf("New(%d).Size() = %d", size, h.Size())
+		}
+	}
+	for _, size := range []int{-1, 0, 65} {
+		if _, err := New(size); err == nil {
+			t.Errorf("New(%d) error = nil, want error", size)
+		}
 	}
 }
 
@@ -118,7 +153,10 @@ func TestDSTU7564Hash(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			d := newDigest(tt.size)
+			d, err := New(tt.size)
+			if err != nil {
+				t.Fatalf("New(%d) error = %v", tt.size, err)
+			}
 			_, _ = d.Write(tt.in)
 			if got := strings.ToUpper(hex.EncodeToString(d.Sum(nil))); got != tt.want {
 				t.Errorf("Kupyna-%d(%x) = %s, want %s", 8*tt.size, tt.in, got, tt.want)
@@ -153,15 +191,77 @@ func TestDSTU7564MAC(t *testing.T) {
 		if got := strings.ToUpper(hex.EncodeToString(m.Sum(nil))); got != tt.want {
 			t.Errorf("Kupyna-%d MAC(%x, %x) = %s, want %s", 8*tt.size, key, msg, got, tt.want)
 		}
+		got, err := MACBits(key, msg, 8*len(msg), tt.size)
+		if got := strings.ToUpper(hex.EncodeToString(got)); err != nil || got != tt.want {
+			t.Errorf("Kupyna-%d MACBits(%x, %x, %d) = %s, %v; want %s", 8*tt.size, key, msg, 8*len(msg), got, err, tt.want)
+		}
+	}
+}
+
+// В.4 for a 33-bit message: Kupyna-256 of PAD(K) || PAD(M) || ~K, the
+// paddings laid out by hand as section 7 defines them.
+func TestMACBitsLayout(t *testing.T) {
+	key := descending(Size256)
+	msg := []byte{0x12, 0x34, 0x56, 0x78, 0xFF} // 33 bits: the last is 1
+
+	padKey := make([]byte, 64)
+	copy(padKey, key)
+	padKey[32] = 0x80
+	padKey[52] = 0x00 // 256 = 0x100, little-endian over 96 bits
+	padKey[53] = 0x01
+	padMsg := make([]byte, 64)
+	copy(padMsg, []byte{0x12, 0x34, 0x56, 0x78, 0xC0}) // the message bit, then the one bit
+	padMsg[52] = 33
+	notKey := make([]byte, len(key))
+	for i, b := range key {
+		notKey[i] = ^b
+	}
+	want := Sum256(slices.Concat(padKey, padMsg, notKey))
+
+	got, err := MACBits(key, msg, 33, Size256)
+	if err != nil || !bytes.Equal(got, want[:]) {
+		t.Errorf("MACBits(%x, %x, 33, 32) = %x, %v; want %x", key, msg, got, err, want)
+	}
+	if _, err := MACBits(key, msg, 32, Size256); err == nil {
+		t.Error("MACBits with 5 bytes for 32 bits: error = nil, want error")
+	}
+	if _, err := MACBits(key[:16], msg, 33, Size256); err == nil {
+		t.Error("MACBits with a short key: error = nil, want error")
 	}
 }
 
 // The length field is 96 bits: a message of 2^61 bytes is 2^64 bits, which
-// sets bit 64, the lowest bit of byte 8 of the field.
+// sets bit 64, the lowest bit of byte 8 of the field; 2^64 bytes, past a
+// 64-bit byte counter, set bit 67.
 func TestPaddingLength96(t *testing.T) {
-	got := padding(1<<61, 64)
-	field := hex.EncodeToString(got[len(got)-12:])
-	if want := "000000000000000001000000"; field != want {
-		t.Errorf("padding(1<<61, 64) length field = %s, want %s", field, want)
+	for _, tt := range []struct {
+		n    length
+		want string
+	}{
+		{length{lo: 1 << 61}, "000000000000000001000000"},
+		{length{hi: 1}, "000000000000000008000000"},
+	} {
+		got := padding(tt.n, 0, 64)
+		if field := hex.EncodeToString(got[len(got)-12:]); field != tt.want {
+			t.Errorf("padding(%+v, 0, 64) length field = %s, want %s", tt.n, field, tt.want)
+		}
+	}
+	n := length{lo: math.MaxUint64}
+	n.add(1)
+	if n != (length{hi: 1}) {
+		t.Errorf("length{lo: 2^64-1}.add(1) = %+v, want {hi:1 lo:0}", n)
+	}
+}
+
+func TestCheckBitsMaxInt(t *testing.T) {
+	const size = math.MaxInt/8 + 1
+	for offset := range 7 {
+		bits := math.MaxInt - offset
+		if err := checkBits(size, bits); err != nil {
+			t.Errorf("checkBits(%d, %d): %v", size, bits, err)
+		}
+		if err := checkBits(size-1, bits); err == nil {
+			t.Errorf("checkBits accepted a short buffer for %d bits", bits)
+		}
 	}
 }

@@ -30,15 +30,17 @@ func nonceLen(n, blockSize int) error {
 	return nil
 }
 
-func fitsUint32(n int) error {
-	if n < 0 || uint64(n) > math.MaxUint32 {
-		return errors.New("kalyna: input longer than 2^32-1 bytes")
+// fitsBitLength checks that n bytes have a bit length that fits the 64-bit
+// length fields of GCM (12.2), l/2 bits wide or more.
+func fitsBitLength(n int) error {
+	if n < 0 || uint64(n) > math.MaxUint64>>3 {
+		return errors.New("kalyna: input longer than 2^64-1 bits")
 	}
 	return nil
 }
 
 func len32(n int) uint32 {
-	return uint32(n) //nolint:gosec // G115: fitsUint32 rejected a longer input
+	return uint32(n) //nolint:gosec // G115: wrapSteps bounds the step counter
 }
 
 // incrementLE adds one to the little-endian counter, wrapping to zero. It
