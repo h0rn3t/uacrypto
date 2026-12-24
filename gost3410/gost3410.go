@@ -5,10 +5,10 @@
 //
 // It is not the older GOST 34.310-95, whose signature works in a subgroup of
 // the multiplicative group modulo a prime: cryptonite does not implement
-// that one. cryptonite ships no Ukrainian parameter set for this algorithm
-// (its five built-in sets are the GOST R 34.10-2001 test curve, the three
-// CryptoPro curves of RFC 4357 and NIST P-256), so the package has none
-// either: NewCurve takes the parameters from the caller.
+// that one. NamedCurve returns the five parameter sets of cryptonite: the
+// GOST R 34.10-2001 test curve, the three CryptoPro curves of RFC 4357 and
+// NIST P-256. None of them is Ukrainian, so there is no default: NewCurve
+// takes other parameters from the caller.
 //
 // As in cryptonite, the digest is read as a little-endian integer, public key
 // coordinates are little-endian, and a signature is the pair (r, s).

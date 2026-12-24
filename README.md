@@ -19,14 +19,16 @@
 
 | Пакет | Стандарт | Що вміє |
 |---|---|---|
-| [`dstu4145`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/dstu4145) | ДСТУ 4145-2002 — цифровий підпис на еліптичних кривих | усі 10 іменованих кривих (зокрема M257), генерація ключів, підпис, перевірка, стиснене кодування відкритого ключа, підпис `r‖s` у форматі ІІТ, узгодження ключів DH з кофактором (`ECDH`) |
+| [`dstu4145`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/dstu4145) | ДСТУ 4145-2002 — цифровий підпис на еліптичних кривих | усі 10 іменованих кривих у поліноміальному базисі (зокрема M257) і 5 в оптимальному нормальному (`NamedCurveONB`), генерація ключів, підпис, перевірка, стиснене кодування відкритого ключа, підпис `r‖s` у форматі ІІТ, узгодження ключів DH з кофактором (`ECDH`) |
 | [`gost34311`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/gost34311) | ГОСТ 34.311-95 — функція гешування | `hash.Hash`, ДКЕ №1 за замовчуванням або власний S-блок; відтворює контрольні приклади стандарту; порожнє повідомлення гешується з нульовим блоком доповнення, як у cryptonite й UAPKI; HMAC — `crypto/hmac` над `New` |
 | [`kupyna`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/kupyna) | ДСТУ 7564:2014 «Купина» — функція гешування | `hash.Hash` на 256, 384 і 512 біт та `New` на будь-який розмір 8–512 біт (розділ 5); MAC з ключем (`NewMAC`, ключ завдовжки як MAC — ДСТУ 7564 В.3); бітові повідомлення (`SumBits`, `MACBits`) |
 | [`kalyna`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/kalyna) | ДСТУ 7624:2014 «Калина» | Блоки 128, 256 і 512 бітів, режими CTR, CFB (зокрема CFB-1), OFB, CBC з доповненням Б.2/Б.3 (`Pad`, `Unpad`), CMAC, GMAC, GCM, CCM, XTS, KW і KW-p; строгий профіль стандарту (`WrapPaddedStrict`, `UnwrapPaddedStrict`, `CMACStrict`, `GMACStrict`, `NewGCMStrict`) поруч із сумісним з UAPKI |
 | [`strumok`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/strumok) | ДСТУ 8845:2019 «Струмок» — потоковий шифр | `cipher.Stream` з ключем 256 і 512 біт; відтворює контрольні приклади стандарту |
-| [`pki`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/pki) | X.509 і CMS з ДСТУ 4145 | ключ ДСТУ 4145 із сертифіката (явні параметри чи OID кривої, ДКЕ, le/be), РНОКПП і ЄДРПОУ власника, перевірка підпису сертифіката (ГОСТ 34.311, Купина-256, Купина-512), створення й перевірка CMS SignedData: файлів `.p7s` (CAdES-BES, CAdES-T і CAdES-X Long), створення XAdES-B-B, B-T, B-LT і B-LTA (вбудованих і відокремлених) і перевірка XAdES (B-B, B-T, B-LT, B-LTA), контейнерів ASiC-S і ASiC-E з CAdES і XAdES, створення й перевірка PAdES у PDF, позначок часу RFC 3161, клієнт TSP, клієнт OCSP і перевірка відповідей OCSP, перевірка CRL і статусу за повним і дельта-CRL; для ЦСК — випуск сертифікатів з іменами й розширеннями, як у ЦСК, PKCS#10, ключі PKCS#8 у форматах BC та ІІТ, ключові файли PKCS#12 і PKCS#8 з паролем (ГОСТ 28147, як у ІІТ), читання Key-6.dat ІІТ і JKS ПриватБанку, конверти CMS EnvelopedData, відповіді OCSP, CRL і позначки часу, пакети `.p7b` |
-| [`dstu9311`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/dstu9311) | ДСТУ 9311:2024 (алгоритм ГОСТ 28147-89) — блоковий шифр; замінив ДСТУ ГОСТ 28147:2009, що втратив чинність 01.12.2025. До v0.1.0 пакет звався `gost28147`: старий шлях імпорту лишився застарілим аліасом, `go fix` переводить код на `dstu9311` | `cipher.Block`, гамування (`NewCTR`), гамування зі зворотним зв'язком (`cipher.NewCFBEncrypter`), імітовставка (`NewMAC`, строго за ДСТУ 9311 — `MAC9311`, `MACBits`, `VerifyMAC9311`), дані довільної бітової довжини (`XORKeyStreamBits`), шифрування з імітовставкою (`EncryptWithMAC`, `DecryptWithMAC`); ДКЕ №1 з додатків 1–10 до інструкції №114, тестова таблиця ГОСТ 34.311, розпакування й пакування ДКЕ |
-| [`gost3410`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/gost3410) | ГОСТ Р 34.10-2001 / ГОСТ 34.310-2004 — цифровий підпис на еліптичних кривих (перенесено з cryptonite) | генерація ключів, підпис, перевірка, стиснений відкритий ключ; параметри кривої задає викликач (`NewCurve`), бо українського набору немає; не ГОСТ 34.310-95 |
+| [`pki`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/pki) | X.509 і CMS з ДСТУ 4145 | ключ ДСТУ 4145 із сертифіката (явні параметри чи OID кривої, ДКЕ, le/be), РНОКПП і ЄДРПОУ власника, перевірка підпису сертифіката (ГОСТ 34.311, Купина-256, Купина-512), створення й перевірка CMS SignedData: файлів `.p7s` (CAdES-BES, CAdES-T і CAdES-X Long), створення XAdES-B-B, B-T, B-LT і B-LTA (вбудованих і відокремлених) і перевірка XAdES (B-B, B-T, B-LT, B-LTA), контейнерів ASiC-S і ASiC-E з CAdES і XAdES, створення й перевірка PAdES у PDF, позначок часу RFC 3161, клієнт TSP, клієнт OCSP (зокрема пакетні й підписані запити) і перевірка відповідей OCSP, перевірка CRL і статусу за повним і дельта-CRL, їх об'єднання; підписи CMS кількох осіб, додавання підпису, підпис гешу й потоку, власні атрибути; сертифікати, CRL, OCSP і CMS також з ECDSA і RSA (PKCS #1 v1.5, PSS), ключі віддалених сервісів і HSM; для ЦСК — випуск сертифікатів з іменами й розширеннями, як у ЦСК, PKCS#10, ключі PKCS#8 у форматах BC та ІІТ, ключові файли PKCS#12 і PKCS#8 з паролем (ГОСТ 28147, як у ІІТ), PKCS#12 і PKCS#8 з AES-256 і SHA-2, читання Key-6.dat ІІТ, читання й запис JKS, перетворення JKS ↔ PKCS#12, конверти CMS EnvelopedData, відповіді OCSP, CRL і позначки часу, пакети `.p7b` |
+| [`dstu9311`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/dstu9311) | ДСТУ 9311:2024 (алгоритм ГОСТ 28147-89) — блоковий шифр; замінив ДСТУ ГОСТ 28147:2009, що втратив чинність 01.12.2025. До v0.1.0 пакет звався `gost28147`: старий шлях імпорту лишився застарілим аліасом, `go fix` переводить код на `dstu9311` | `cipher.Block`, гамування (`NewCTR`), гамування зі зворотним зв'язком (`cipher.NewCFBEncrypter`), імітовставка (`NewMAC`, строго за ДСТУ 9311 — `MAC9311`, `MACBits`, `VerifyMAC9311`), дані довільної бітової довжини (`XORKeyStreamBits`), шифрування з імітовставкою (`EncryptWithMAC`, `DecryptWithMAC`); ДКЕ №1 з додатків 1–10 до інструкції №114, тестова таблиця ГОСТ 34.311, таблиці RFC 4357 за номерами cryptonite (`NamedSbox`), розпакування й пакування ДКЕ |
+| [`gost3410`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/gost3410) | ГОСТ Р 34.10-2001 / ГОСТ 34.310-2004 — цифровий підпис на еліптичних кривих (перенесено з cryptonite) | генерація ключів, підпис, перевірка, стиснений відкритий ключ; п'ять наборів параметрів cryptonite (`NamedCurve`) або власна крива (`NewCurve`); українського набору немає, тож і типового теж; не ГОСТ 34.310-95 |
+| [`certstore`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/certstore) | — | каталог сертифікатів з пошуком за псевдонімом, відкритим ключем і призначенням ключа; пакетний імпорт «усе або нічого», нічого не робить довіреним |
+| [`hsm`](hsm) (окремий модуль, cgo) | PKCS#11 | підпис ключами HSM і токенів для `pki`; ключ не залишає пристрою |
 
 ## Встановлення
 
@@ -210,6 +212,43 @@ p7s, err := pki.SignData(rand.Reader, document, key, cert, pki.SignOptions{Detac
 Підпис має ту форму, яку пишуть українські кваліфіковані засоби: атрибути `contentType`,
 `signingTime`, `messageDigest`, `signingCertificateV2`, геш Купина-256 (або ГОСТ 34.311 з
 `GOST34311: true`), підписувач — за видавцем і серійним номером, значення підпису `r‖s` little-endian.
+
+### Кілька підписантів, чужі ключі, геш і потік
+
+`CreateSignedData` підписує вміст кількома підписантами за один прохід; `SignData` лишається для одного
+ключа ДСТУ 4145 у пам'яті й пише ті самі байти, що й раніше.
+
+```go
+p7s, err := pki.CreateSignedData(ctx, rand.Reader, file, []pki.CMSSigner{
+	{Certificate: director, Key: pki.NewDSTUSigner(key), Profile: pki.DSTU4145Kupyna256},
+	{Certificate: accountant, Key: ecdsaKey, Profile: pki.ECDSASHA256}, // будь-який crypto.Signer
+}, pki.SignedDataOptions{Detached: true})
+
+// ще один паралельний підпис: спершу перевіряються наявні, їхні байти не змінюються
+p7s, err = pki.AddSigners(ctx, rand.Reader, p7s, content, nil, []pki.CMSSigner{third}, pki.SignedDataOptions{})
+
+// вміст далеко, є лише його геш
+profile := pki.DSTU4145GOST34311
+p7s, err = pki.CreateSignedDataDigest(ctx, rand.Reader, []pki.ContentDigest{
+	{Algorithm: profile.DigestAlgorithm(), DKE: &publicKey.DKE, Sum: sum},
+}, signers, pki.SignedDataOptions{})
+```
+
+- **Профіль** (`SignatureProfile`) називається явно й типового значення не має: ДСТУ 4145 з ГОСТ 34.311,
+  Купиною-256 чи Купиною-512, ECDSA, RSA PKCS #1 v1.5 і RSA-PSS з SHA-256, SHA-384 чи SHA-512. Перевірка бере
+  алгоритм з підпису й ключ із сертифіката; розбіжність між ними, гешем і параметрами PSS — помилка, а не
+  привід спробувати інше.
+- **Ключ** — `crypto.Signer`. Він отримує геш DER-набору підписаних атрибутів, а не вмісту; до виклику
+  звіряється з сертифікатом, а кожен підпис перевіряється, перш ніж потрапити в результат.
+- **Пам'ять.** Відокремлений підпис читає `io.Reader` будь-якої довжини зі сталою пам'яттю; вкладений тримає
+  вміст у пам'яті до `MaxEmbeddedContent` (64 МіБ, якщо не задано).
+- **Атрибути.** `SignedAttributes` і `UnsignedAttributes` мають бути в DER і без повторів; атрибути, які пише
+  сама бібліотека (геш, час, сертифікат, позначки часу, дані перевірки), задати не можна.
+- **Сертифікати й CRL** з `SignedDataOptions` їдуть разом з підписом і довіреними від того не стають:
+  корені завжди дає викликач `VerifyCertificate`. Назад їх читають `ParseCertificateBundle` і
+  `ParseSignedDataRevocationLists`.
+- **`AddSigners` відмовляє**, якщо новий підпис міг би зламати старі докази: за архівної позначки часу і за
+  непідписаних атрибутів у BER, які довелося б перекодувати.
 
 ### Позначка часу (TSP, CAdES-T)
 
@@ -397,6 +436,29 @@ if revoked {
 не новішого за нього. Свіжість (`ThisUpdate`, `NextUpdate`) не перевіряється, як і в OCSP. Перевірено на
 повних і дельта-CRL ЦЗО: статус відкликаного сертифіката збігається з відповіддю OCSP ЦЗО.
 
+Щоб мати весь перелік, а не статус одного сертифіката, — `MergeRevocationLists`:
+
+```go
+entries, err := pki.MergeRevocationLists(full, delta, issuer, time.Time{}) // нульовий час — зараз
+```
+
+Вона сама перевіряє підписи обох списків, видавця, область дії, строк і номери та повертає чинні записи, ті
+самі, які дає `RevocationStatus` для кожного номера. Це перелік, а не CRL: щоб оприлюднити його, підпишіть
+новий список `IssueRevocationList`.
+
+### Пакетні й підписані запити OCSP
+
+```go
+client := &pki.OCSPClient{Signer: &pki.OCSPRequestSigner{Certificate: cert, Key: key, Profile: pki.DSTU4145GOST34311}}
+statuses, err := client.CheckBatch(ctx, []pki.OCSPQuery{{Certificate: a, Issuer: ca}, {Certificate: b, Issuer: ca}})
+```
+
+Відповіді йдуть у порядку запитів, хоч як їх упорядкував сервер. Пропущений, повторений чи підмінений
+`CertID`, чужий nonce, прострочений статус або неуповноважений відповідач — помилка для всього пакета: статусу
+«чинний» здогадом не буває. Без `Signer` запити непідписані, як і раніше; відхилений підписаний запит
+непідписаним не повторюється. На боці сервера `OCSPRequest.Authenticate(authorized)` перевіряє підпис запиту і
+те, що запитувач — один з дозволених.
+
 ### ЦСК: сертифікати, заявки, OCSP і TSP
 
 Те, що потрібно тестовому ЦСК (на цьому API працює test-ca DATAHUB, сумісний із ca.java на Bouncy Castle):
@@ -455,6 +517,34 @@ AKI самопідписаного — його SKI, розширене приз
 і серійним номером видавця і критичне призначення OCSP-сервера. Заявки, запити OCSP і TSP приймаються
 і в BER — Bouncy Castle теж їх приймає.
 
+### ЦСК з ключем ECDSA чи RSA, у сервісі або в HSM
+
+`IssueCertificate`, `IssueRevocationList` і `IssueOCSPResponse` — ті самі функції для будь-якого `crypto.Signer`
+і профілю; ключ суб'єкта теж може бути ДСТУ 4145, ECDSA чи RSA, тож ланцюжки бувають змішані, і
+`VerifyCertificate` перевіряє кожну ланку за алгоритмом її видавця.
+
+```go
+signer, err := pki.NewProviderSigner(ctx, provider, "ca-2026") // provider реалізує pki.KeyProvider
+der, err := pki.IssueCertificate(ctx, rand.Reader, template, ca, subjectSPKI, signer, pki.DSTU4145GOST34311)
+```
+
+`KeyProvider` — дві функції: описати ключ (відкритий ключ і профілі, якими він підписує) і підписати геш.
+Сеанс відкриває й закриває викликач. Скасування `ctx` доходить до провайдера; повторних спроб, іншого ключа чи
+іншого алгоритму не буває. Текст `ProviderError` називає лише ключ і дію, бо повідомлення провайдера може
+містити PIN; саму помилку дає `errors.As`. Готовий провайдер для PKCS#11 — модуль [`hsm`](hsm); з ДСТУ 4145 на
+фізичному пристрої його **не перевірено**, див. [`hsm/README.md`](hsm/README.md).
+
+### Сховище сертифікатів
+
+```go
+store, err := certstore.Open("/var/lib/ca/certs")
+err = store.Import(certstore.Entry{Alias: "підпис 2026", Certificate: cert}) // пакет — цілком або ніяк
+found, err := store.Find(certstore.Query{PublicKey: cert.RawSubjectPublicKeyInfo, KeyUsage: x509.KeyUsageDigitalSignature})
+```
+
+Сховище зберігає сертифікати й імена, а не довіру. Псевдонім живе лише в індексі, тож шляхом не стає ніколи;
+за межі каталогу не виводять і символьні посилання. Читачів може бути скільки завгодно, записувач — один.
+
 ### Збереження приватного ключа
 
 ```go
@@ -491,7 +581,7 @@ r, s, _ := dstu4145.Sign(prng, key, digest[:])
 ```go
 pfx, err := pki.DecodePFX(data, password)     // .pfx/.p12 від ІІТ чи cryptonite; pki.ErrIncorrectPassword
 key, err := pfx.KeyFor(cert)                  // ключ, відкритий ключ якого засвідчує cert
-data, err = pki.EncodePFX(rand.Reader, pfx, newPassword, 10000) // зміна пароля — decode і encode
+data, err = pki.EncodePFX(rand.Reader, pfx, newPassword, 10000)
 
 pkcs8, err := pki.DecryptPKCS8PrivateKey(encrypted, password) // EncryptedPrivateKeyInfo, як у ІІТ і jkurwa
 key, err = pki.ParsePKCS8PrivateKey(pkcs8)                     // і запис ІІТ: d little-endian
@@ -519,6 +609,39 @@ Key-6.dat ІІТ буває у двох видах: EncryptedPrivateKeyInfo з P
 Логіку перенесено з jkurwa, gost89 і jksreader; перевірено на сховищах, які записали jkurwa/gost89,
 OpenJDK з ключем Bouncy Castle і ua-cryptography-pki (Rust) — справжніх файлів ІІТ і ПриватБанку серед
 тестових даних немає.
+
+#### Записи, Java й OpenSSL
+
+`PFX` — це два списки без імен. `KeyStore` зберігає записи: ключ (ДСТУ 4145, RSA, ECDSA) з ланцюжком,
+псевдонім (`friendlyName`), `localKeyID` та інші атрибути, окремі й довірені сертифікати.
+
+```go
+entry, err := pki.NewKeyEntry("підпис", key, cert, ca)
+store := &pki.KeyStore{Entries: []pki.KeyStoreEntry{entry, pki.NewTrustedCertificateEntry("корінь", root)}}
+p12, err := pki.EncodePKCS12(rand.Reader, store, password, pki.PKCS12Protection{
+	Hash: crypto.SHA256, MACHash: crypto.SHA256, Iterations: 10000, EncryptCertificates: true}) // для Java й OpenSSL
+store, err = pki.DecodePKCS12(p12, password)
+p12, err = pki.ChangePKCS12Password(rand.Reader, p12, password, newPassword, protection) // нові солі й IV
+
+jks, losses, err := pki.ConvertPKCS12ToJKS(rand.Reader, p12, newPassword, pki.JKSPasswords{Store: storePassword}, false)
+p12, err = pki.ConvertJKSToPKCS12(rand.Reader, jks, pki.JKSPasswords{Store: storePassword}, password, protection)
+```
+
+| `PKCS12Protection` | Шифрування ключів | MAC |
+|---|---|---|
+| нульові `Hash` і `MACHash` | профіль ІІТ: ГОСТ 28147-89 CFB, PBKDF2 на HMAC ГОСТ 34.311 | ГОСТ 34.311 |
+| `crypto.SHA224`, `SHA256`, `SHA384`, `SHA512` | AES-256-CBC, PBKDF2 на HMAC з цим гешем | цей геш |
+
+- `DecodePKCS12` вимагає MAC і нічого не пропускає мовчки: невідомий вміст (CRL, секрети) — помилка. Старих
+  профілів Java й OpenSSL (3DES, RC2, SHA-1) немає.
+- Окремий PKCS#8 з паролем (`EncryptPKCS8PrivateKey`, `EncryptPKCS8PrivateKeyAES`) не має MAC: формат не помічає
+  змін у файлі.
+- JKS вміщує менше за PKCS#12: псевдоніми малими літерами, ключі з ланцюжком, довірені сертифікати, час
+  створення. Якщо щось не вміщується, `ConvertPKCS12ToJKS` повертає перелік втрат і `ErrConversionLoss`, а з
+  `allowLoss` пише без них. Псевдоніми, які Java не розрізнить, — помилка завжди. Час створення їде в
+  PKCS#12 у `localKeyID` (`Time <мс>`), як у Java.
+- Захист ключа в JKS — потік SHA-1 без ітерацій: де можна, беріть PKCS#12.
+- Перевірено в обидва боки з OpenJDK 21.0.13.1 і OpenSSL 4.1.1 (`make -C parity java openssl`) та UAPKI.
 
 ### Конверти (CMS EnvelopedData)
 
@@ -642,6 +765,42 @@ h, err := gost34311.NewWithSbox(sbox)
 | 3 | GF(2¹⁷⁹) | 8 | GF(2³⁶⁷) |
 | 4 | GF(2¹⁹¹) | 9 | GF(2⁴³¹) |
 
+Криві в оптимальному нормальному базисі (`NamedCurveONB`) мають свої номери — останній елемент OID
+`1.2.804.2.1.1.1.1.3.1.2.2.N` — і свої OID ключа: `1.2.804.2.1.1.1.1.3.1.2` (little-endian) та
+`1.2.804.2.1.1.1.1.3.1.2.1.1` (big-endian). Це інші криві, ніж ті самі степені в поліноміальному базисі: `pki`
+вибирає базис за OID ключа, а суперечність між ним і параметрами — помилка.
+
+| N | Стала | Поле |
+|---|---|---|
+| 0 | `M173ONB` | GF(2¹⁷³) |
+| 1 | `M179ONB` | GF(2¹⁷⁹) |
+| 2 | `M191ONB` | GF(2¹⁹¹) |
+| 3 | `M233ONB` | GF(2²³³) |
+| 4 | `M431ONB` | GF(2⁴³¹) |
+
+Підпис ключем в ОНБ з ГОСТ 34.311 пишеться під OID `…3.1.2`, як у cryptonite; читається й під `…3.1.1`, як його
+пише UAPKI. Окремого OID для Купини в ОНБ немає ні в UAPKI, ні тут: `…3.6.1.1`.
+
+## Таблиці замін і криві ГОСТ
+
+Номери — ті, що в cryptonite. Типовою лишається ДКЕ №1: таблиці 12–18 і криві ГОСТ 34.10 потрібні лише для обміну
+з чужими системами й беруться тільки на явну вимогу.
+
+| `dstu9311.NamedSbox` | Таблиця |
+|---|---|
+| 1–10 | ДКЕ №1, додатки 1–10 до інструкції №114 (`DKE1Appendix`) |
+| 11 | приклади ГОСТ 34.311-95 (`GOST34311ExampleSbox`) |
+| 12 | `id-Gost28147-89-TestParamSet` (RFC 4357) |
+| 13–16 | CryptoPro-A, B, C, D (RFC 4357) |
+| 17 | `id-GostR3411-94-CryptoProParamSet` (RFC 4357) |
+| 18 | CryptoPro-A зі зворотним порядком рядків, як в OpenSSL |
+
+| `gost3410.NamedCurve` | Крива |
+|---|---|
+| 1, `TestCurve` | приклад ГОСТ Р 34.10-2001 (RFC 5832) — не для справжніх ключів |
+| 2–4, `CryptoProA`, `CryptoProB`, `CryptoProC` | RFC 4357 |
+| 5, `P256` | NIST P-256 |
+
 ## Як перевірено
 
 **Модульні тести** (`go test -race ./...`):
@@ -667,6 +826,9 @@ h, err := gost34311.NewWithSbox(sbox)
 | `dstu9311` | 95,0 % |
 | `dstu4145` | 93,7 % |
 | `pki` | 84,5 % |
+
+**CMS, контейнери, ОНБ і зовнішні ключі** звіряють окремі цілі `parity/`; повна матриця за форматами, напрямами й
+середовищами — у [`parity/README.md`](parity/README.md#матриця-обміну).
 
 **Звірка з іншими реалізаціями** ([`parity/`](parity), `cd parity && make`). Одні й ті самі
 відтворювані випадкові дані рахують uacrypto та незалежні бібліотеки на Rust, Go, C і JavaScript. Даних такий обсяг:

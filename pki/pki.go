@@ -1,5 +1,6 @@
 // Package pki reads DSTU 4145 keys and checks DSTU 4145 signatures in
-// Ukrainian X.509 certificates and CMS SignedData.
+// Ukrainian X.509 certificates and CMS SignedData. Certificates, CRLs, OCSP
+// and CMS also work with ECDSA and RSA keys, see [SignatureProfile].
 //
 // crypto/x509 parses these certificates but leaves their public keys and
 // signatures unknown. ParsePublicKey reads the key from
@@ -36,8 +37,10 @@
 //
 // Supported keys use the OID dstu4145le (1.2.804.2.1.1.1.1.3.1.1) or
 // dstu4145be (1.2.804.2.1.1.1.1.3.1.1.1.1) with one of the ten named curves,
-// given by OID or by explicit parameters, and an optional DKE. Supported
-// signatures are DSTU 4145 with GOST 34.311-95 (the same two OIDs), with
+// given by OID or by explicit parameters, and an optional DKE, or the OIDs
+// 1.2.804.2.1.1.1.1.3.1.2 and 1.2.804.2.1.1.1.1.3.1.2.1.1 with one of the
+// five curves over an optimal normal basis. Supported DSTU
+// signatures are with GOST 34.311-95 (the OIDs of the keys), with
 // Kupyna-256 (1.2.804.2.1.1.1.1.3.6.1.1) and with Kupyna-512
 // (1.2.804.2.1.1.1.1.3.6.3.1).
 package pki
@@ -95,6 +98,9 @@ var (
 	oidDSTU4145LE        = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 1, 1}
 	oidDSTU4145BE        = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 1, 1, 1, 1}
 	oidNamedCurves       = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 1, 1, 2}
+	oidDSTU4145LEONB     = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 1, 2}
+	oidDSTU4145BEONB     = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 1, 2, 1, 1}
+	oidNamedCurvesONB    = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 1, 2, 2}
 	oidDSTU4145Kupyna256 = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 6, 1, 1}
 	oidDSTU4145Kupyna512 = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 6, 3, 1}
 
@@ -122,8 +128,8 @@ func ParsePublicKey(der []byte) (*PublicKey, error) {
 	if err := unmarshal(der, &spki); err != nil {
 		return nil, fmt.Errorf("pki: SubjectPublicKeyInfo: %w", err)
 	}
-	littleEndian := spki.Algorithm.Algorithm.Equal(oidDSTU4145LE)
-	if !littleEndian && !spki.Algorithm.Algorithm.Equal(oidDSTU4145BE) {
+	littleEndian, onb, ok := dstuKeyAlgorithm(spki.Algorithm.Algorithm)
+	if !ok {
 		return nil, fmt.Errorf("pki: public key algorithm %v: %w", spki.Algorithm.Algorithm, x509.ErrUnsupportedAlgorithm)
 	}
 
@@ -134,7 +140,7 @@ func ParsePublicKey(der []byte) (*PublicKey, error) {
 	if err := unmarshal(spki.Algorithm.Parameters.FullBytes, &params); err != nil {
 		return nil, fmt.Errorf("pki: DSTU 4145 parameters: %w", err)
 	}
-	curve, err := parseCurve(params.Curve.FullBytes, littleEndian)
+	curve, err := parseCurve(params.Curve.FullBytes, littleEndian, onb)
 	if err != nil {
 		return nil, err
 	}
@@ -159,15 +165,49 @@ func ParsePublicKey(der []byte) (*PublicKey, error) {
 	return &PublicKey{Key: key, DKE: dke}, nil
 }
 
+// dstuKeyAlgorithm reports the byte order and the basis that the DSTU 4145
+// key algorithm alg names; ok is false for another algorithm.
+func dstuKeyAlgorithm(alg asn1.ObjectIdentifier) (littleEndian, onb, ok bool) {
+	switch {
+	case alg.Equal(oidDSTU4145LE):
+		return true, false, true
+	case alg.Equal(oidDSTU4145BE):
+		return false, false, true
+	case alg.Equal(oidDSTU4145LEONB):
+		return true, true, true
+	case alg.Equal(oidDSTU4145BEONB):
+		return false, true, true
+	}
+	return false, false, false
+}
+
+// dstuKeyOID is the inverse of dstuKeyAlgorithm for a key on c.
+func dstuKeyOID(c *dstu4145.Curve, littleEndian bool) asn1.ObjectIdentifier {
+	switch {
+	case c.IsONB() && littleEndian:
+		return oidDSTU4145LEONB
+	case c.IsONB():
+		return oidDSTU4145BEONB
+	case littleEndian:
+		return oidDSTU4145LE
+	}
+	return oidDSTU4145BE
+}
+
 // parseCurve reads the curve of DSTU4145Params: a named curve OID or
-// DSTU4145ECBinary, whose b and base point are reversed for dstu4145le.
-func parseCurve(der []byte, littleEndian bool) (*dstu4145.Curve, error) {
+// DSTU4145ECBinary, whose b and base point are reversed for dstu4145le. onb
+// is the basis the key algorithm names; a curve of the other one is an error.
+func parseCurve(der []byte, littleEndian, onb bool) (*dstu4145.Curve, error) {
 	var oid asn1.ObjectIdentifier
 	if unmarshal(der, &oid) == nil {
-		if len(oid) != len(oidNamedCurves)+1 || !slices.Equal(oid[:len(oidNamedCurves)], oidNamedCurves) {
+		arc, named := oidNamedCurves, dstu4145.NamedCurve
+		if onb {
+			arc, named = oidNamedCurvesONB, dstu4145.NamedCurveONB
+		}
+		if len(oid) != len(arc)+1 || !slices.Equal(oid[:len(arc)], arc) {
 			return nil, fmt.Errorf("pki: curve %v: %w", oid, x509.ErrUnsupportedAlgorithm)
 		}
-		return dstu4145.NamedCurve(oid[len(oid)-1])
+		return named(oid[len(oid)-1])
 	}
 
 	var ec struct {
@@ -200,7 +240,7 @@ func parseCurve(der []byte, littleEndian bool) (*dstu4145.Curve, error) {
 		slices.Reverse(ec.G)
 	}
 	curve, err := dstu4145.CurveFromParams(dstu4145.CurveParams{
-		M: ec.Field.M, K: k, A: ec.A, B: new(big.Int).SetBytes(ec.B), N: ec.N, G: ec.G,
+		M: ec.Field.M, K: k, A: ec.A, B: new(big.Int).SetBytes(ec.B), N: ec.N, G: ec.G, ONB: onb,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
@@ -248,7 +288,7 @@ func marshalCurve(c *dstu4145.Curve) ([]byte, error) {
 // does not verify is ErrInvalidSignature; an unknown algorithm wraps
 // x509.ErrUnsupportedAlgorithm.
 func (k *PublicKey) CheckSignature(alg asn1.ObjectIdentifier, signed, signature []byte) error {
-	digestAlg, littleEndian, err := signatureScheme(alg)
+	digestAlg, littleEndian, err := k.signatureScheme(alg)
 	if err != nil {
 		return err
 	}
@@ -268,9 +308,9 @@ func (k *PublicKey) CheckSignature(alg asn1.ObjectIdentifier, signed, signature 
 // DSTU 4145 signature algorithm alg.
 func signatureScheme(alg asn1.ObjectIdentifier) (digestAlg asn1.ObjectIdentifier, littleEndian bool, err error) {
 	switch {
-	case alg.Equal(oidDSTU4145LE):
+	case alg.Equal(oidDSTU4145LE), alg.Equal(oidDSTU4145LEONB):
 		return oidGOST34311, true, nil
-	case alg.Equal(oidDSTU4145BE):
+	case alg.Equal(oidDSTU4145BE), alg.Equal(oidDSTU4145BEONB):
 		return oidGOST34311, false, nil
 	case alg.Equal(oidDSTU4145Kupyna256):
 		return oidKupyna256, true, nil
@@ -278,6 +318,18 @@ func signatureScheme(alg asn1.ObjectIdentifier) (digestAlg asn1.ObjectIdentifier
 		return oidKupyna512, true, nil
 	}
 	return nil, false, fmt.Errorf("pki: signature algorithm %v: %w", alg, x509.ErrUnsupportedAlgorithm)
+}
+
+// signatureScheme is the function signatureScheme that also checks the basis:
+// an algorithm of a normal basis is an error for a key in the polynomial one.
+// The reverse is read: UAPKI signs with a key in a normal basis under
+// dstu4145le, as it has no other OID for GOST 34.311, and the key alone gives
+// the curve.
+func (k *PublicKey) signatureScheme(alg asn1.ObjectIdentifier) (digestAlg asn1.ObjectIdentifier, littleEndian bool, err error) {
+	if _, onb, ok := dstuKeyAlgorithm(alg); ok && onb && !k.Key.Curve().IsONB() {
+		return nil, false, fmt.Errorf("pki: signature algorithm %v does not fit the basis of the key", alg)
+	}
+	return signatureScheme(alg)
 }
 
 // newHash returns the hash of digest algorithm alg; GOST 34.311 uses dke.
@@ -315,14 +367,15 @@ func (k *PublicKey) verify(digest, sig []byte, littleEndian bool) error {
 	return nil
 }
 
-// CheckCertificateSignature checks that cert carries a valid DSTU 4145
-// signature by the key of parent. It does not check validity periods, key
-// usage or names: build and check the chain with crypto/x509 for that.
+// CheckCertificateSignature checks that cert carries a valid signature by the
+// key of parent: DSTU 4145, or ECDSA, RSA PKCS #1 v1.5 or RSA-PSS with
+// SHA-256, SHA-384 or SHA-512. It does not check validity periods, key usage
+// or names: VerifyCertificate builds and checks the path.
 func CheckCertificateSignature(cert, parent *x509.Certificate) error {
 	return checkSignedBy(cert.Raw, cert.RawTBSCertificate, parent)
 }
 
-// checkSignedBy checks the DSTU 4145 signature of signed, a DER certificate
+// checkSignedBy checks the signature of signed, a DER certificate
 // or CRL (TBS, signature algorithm, signature), over tbs by the key of parent.
 func checkSignedBy(signed, tbs []byte, parent *x509.Certificate) error {
 	var outer struct {
@@ -333,11 +386,7 @@ func checkSignedBy(signed, tbs []byte, parent *x509.Certificate) error {
 	if err := unmarshal(signed, &outer); err != nil {
 		return fmt.Errorf("pki: signed data: %w", err)
 	}
-	key, err := ParsePublicKey(parent.RawSubjectPublicKeyInfo)
-	if err != nil {
-		return err
-	}
-	return key.CheckSignature(outer.Algorithm.Algorithm, tbs, outer.Signature.RightAlign())
+	return checkDataSignature(parent, outer.Algorithm, tbs, outer.Signature.RightAlign())
 }
 
 // CertificateSignatureAlgorithm returns the OID of the algorithm cert is

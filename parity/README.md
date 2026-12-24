@@ -25,6 +25,8 @@ make
 | [`uapki/cms.c`](uapki/cms.c), [`uapki_envelope.go`](uapki_envelope.go) | конверти CMS з повною UAPKI через її JSON API (`make uapki-cms`) |
 | [`rust/src/main.rs`](rust/src/main.rs) | `ua-cryptography-*` (зокрема `dstu7624` для Калини і `pki` для CMS), RustCrypto `kupyna`, `structured-dstu4145` |
 | [`iit/`](iit) | бібліотека ІІТ «Користувач ЦСК» (EU Sign) через `dlopen`, окремий модуль із cgo |
+| [`interop.go`](interop.go), [`interop_tools.go`](interop_tools.go) | підписи CMS і контейнери PKCS#8, PKCS#12, JKS в обидва боки: UAPKI через [`uapki/json.c`](uapki/json.c) (`make uapki-sign`), OpenSSL (`make openssl`), keytool (`make java`); підсумок — [матриця обміну](#матриця-обміну) |
+| [`cryptonite/params.c`](cryptonite/params.c), [`cryptonite/cms.c`](cryptonite/cms.c) | таблиці замін, криві ГОСТ 34.10 і ДСТУ 4145 в ОНБ (`make cryptonite-params`); CMS з ДСТУ 4145 в ОНБ і ГОСТ 34.311 з модулем `pkix` (`make cryptonite-cms`) |
 | [`cryptonite/prng.c`](cryptonite/prng.c) | генератор ДСТУ 4145 сертифікованої [cryptonite](https://github.com/privat-it/cryptonite) (`make cryptonite`) |
 
 ## Бібліотека ІІТ
@@ -78,6 +80,43 @@ EnvelopedData профілю UAPKI (Купина-256, `Dstu7624Wrap`, Калин
 ключ, розкриває їх методом `DECRYPT` і порівнює вміст, а тоді шифрує той самий вміст методом `ENCRYPT` з KDF
 `…3.7` (DH з кофактором) і `…3.8` (без кофактора); `parity uapki-env-check` розкриває ці конверти uacrypto.
 Порожнього вмісту `ENCRYPT` не шифрує (`INVALID_PARAMETER`), тож у цьому напрямку його немає.
+
+## Матриця обміну
+
+Прогін 2026-12-24 на macOS (arm64), Go 1.27.5. «→» — uacrypto пише, чуже читає; «←» — навпаки.
+
+| Формат | Профіль | Засіб | → | ← | Ціль |
+|---|---|---|:-:|:-:|---|
+| CMS SignedData | ДСТУ 4145 M257: ГОСТ 34.311, Купина-256, Купина-512 | UAPKI `db2da76` | ✅ | ✅ | `uapki-sign` |
+| CMS SignedData | ДСТУ 4145 в ОНБ (5 кривих), Купина-256 | UAPKI `db2da76` | ✅ | ✅ | `uapki-sign` |
+| CMS SignedData, сертифікат | ДСТУ 4145 в ОНБ (5 кривих), ГОСТ 34.311, OID `…3.1.2` | cryptonite `3618d34` | ✅ | ✅ | `cryptonite-cms` |
+| CMS SignedData | ДСТУ 4145 в ОНБ, ГОСТ 34.311 | UAPKI `db2da76` | ❌ ¹ | ✅ ¹ | `uapki-sign` |
+| CMS SignedData | ECDSA P-256 і P-384, RSA PKCS #1 v1.5 | UAPKI `db2da76` | ✅ | ✅ | `uapki-sign` |
+| CMS SignedData, вкладений і відокремлений | ECDSA, RSA PKCS #1 v1.5, RSA-PSS; SHA-256, 384, 512 | OpenSSL 4.1.1 | ✅ | ✅ | `openssl` |
+| CMS, кілька підписантів одразу | 12 підписантів ДСТУ (ПБ, ОНБ), ECDSA, RSA | UAPKI `db2da76` | ✅ | — | `uapki-sign` |
+| CMS, доданий підпис (`AddSigners`) | до підпису UAPKI; 9 підписантів ECDSA й RSA | UAPKI, OpenSSL | ✅ | — | `uapki-sign`, `openssl` |
+| PKCS#8 з паролем | AES-256-CBC, HMAC-SHA-224, 256, 384, 512 | OpenSSL 4.1.1 | ✅ | ✅ | `openssl` |
+| PKCS#12 | AES-256-CBC, HMAC і MAC з SHA-224, 256, 384, 512 | OpenSSL 4.1.1 | ✅ | ✅ | `openssl` |
+| PKCS#12 | профіль ІІТ (ГОСТ 28147, ГОСТ 34.311) | UAPKI `db2da76` | ✅ | ✅ | `uapki-sign` |
+| PKCS#12 | AES-256-CBC; SHA-256 (→), SHA-256, 384, 512 (←); ключі ДСТУ (ПБ, ОНБ), ECDSA, RSA | UAPKI `db2da76` | ✅ | ✅ | `uapki-sign` |
+| PKCS#12 | AES-256-CBC, SHA-256, довірений сертифікат, ланцюжки | keytool, OpenJDK 21.0.13.1 | ✅ | ✅ ² | `java` |
+| JKS | ключі EC і RSA з різними паролями, довірений сертифікат, кирилиця в псевдонімах | keytool, OpenJDK 21.0.13.1 | ✅ | ✅ | `java` |
+| JKS → PKCS#12 → JKS | те саме, без втрат | keytool, OpenJDK 21.0.13.1 | ✅ | — | `java` |
+| PKCS#11 | ECDSA, RSA, RSA-PSS: CMS, X.509, CRL, OCSP | SoftHSM 2.6.1 (контейнер) | ✅ | — | `hsm` |
+
+¹ UAPKI не знає OID підпису `1.2.804.2.1.1.1.1.3.1.2` і відповідає `UNSUPPORTED_ALG`, а сама підписує ключем в
+ОНБ під `…3.1.1`; `pki` такий підпис читає. OID `…3.1.2` пише й читає cryptonite.
+² Файл, який keytool зробив з JKS чи PKCS#12 uacrypto, а також `pki/testdata/java-multi.p12`.
+
+Не перевірено, бо немає середовища або засобу:
+
+- **ІІТ**: `make iit` звіряє геші й «Калину», а не CMS. Підписи одним ключем ДСТУ не змінилися ні на байт
+  (`TestSignedBytesUnchanged`), але CMS з кількома підписантами й PKCS#12 з AES бібліотеці ІІТ не давали.
+- **JKS і PKCS#12 з ключем ДСТУ 4145 у Java**: keytool бачить запис, але сам ключ без провайдера Bouncy Castle не
+  розбирає; у звірці ДСТУ — лише в сертифікаті.
+- **HMAC-SHA-224 з UAPKI**: вона його не пише.
+- **Фізичний HSM і механізм ДСТУ 4145 у PKCS#11**: див. [`hsm/README.md`](../hsm/README.md#перевірка-на-фізичному-hsm).
+- **Справжні сервери OCSP** з пакетними чи підписаними запитами: перевірено лише між клієнтом і сервером uacrypto.
 
 ## Формати, які треба узгоджувати
 

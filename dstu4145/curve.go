@@ -18,6 +18,7 @@ type Curve struct {
 	n   *big.Int
 	ord order // n for the constant-time scalar arithmetic
 	g   point
+	onb *onbBasis // nil for a polynomial basis
 }
 
 // point is an affine point, or the point at infinity when inf is set.
@@ -104,18 +105,30 @@ type CurveParams struct {
 	B *big.Int // coefficient b
 	N *big.Int // order of the base point
 	G []byte   // base point in the compressed encoding of PublicKey.Bytes
+
+	// ONB says that B and G are in an optimal normal basis: the curve is one
+	// of NamedCurveONB. Certificates tell it by the key algorithm, not in the
+	// parameters themselves.
+	ONB bool
 }
 
-// CurveFromParams returns the named curve with parameters p. Only the ten
-// named curves are supported: any other curve is an error.
+// CurveFromParams returns the named curve with parameters p: one of
+// NamedCurve, or one of NamedCurveONB when p.ONB is set. Any other curve is an
+// error, and so are the parameters of a curve in the other basis.
 func CurveFromParams(p CurveParams) (*Curve, error) {
 	if p.B == nil || p.N == nil {
 		return nil, errors.New("dstu4145: curve parameters lack b or n")
 	}
 	ks := slices.Sorted(slices.Values(p.K))
 	g := new(big.Int).SetBytes(p.G)
-	for _, c := range namedCurves() {
-		if c.f.m == p.M && slices.Equal(c.f.ks, ks) && int(c.a&1) == p.A && c.b.big().Cmp(p.B) == 0 && c.n.Cmp(p.N) == 0 &&
+	named := namedCurves()
+	curves := named[:]
+	if p.ONB {
+		onb := onbCurves()
+		curves = onb[:]
+	}
+	for _, c := range curves {
+		if c.f.m == p.M && slices.Equal(c.f.ks, ks) && int(c.a&1) == p.A && c.paramB().Cmp(p.B) == 0 && c.n.Cmp(p.N) == 0 &&
 			new(big.Int).SetBytes((&PublicKey{curve: c, q: c.g}).Bytes()).Cmp(g) == 0 {
 			return c, nil
 		}
@@ -130,9 +143,11 @@ func (c *Curve) Params() CurveParams {
 		M: c.f.m,
 		K: slices.Clone(c.f.ks),
 		A: int(c.a & 1), // a is 0 or 1
-		B: c.b.big(),
+		B: c.paramB(),
 		N: new(big.Int).Set(c.n),
 		G: (&PublicKey{curve: c, q: c.g}).Bytes(),
+
+		ONB: c.IsONB(),
 	}
 }
 

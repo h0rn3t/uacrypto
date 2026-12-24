@@ -1,6 +1,9 @@
 package pki
 
 import (
+	"bytes"
+	"context"
+	"crypto"
 	"crypto/md5"  //nolint:gosec // G501: a CertID hash identifies a certificate the client names; it signs nothing
 	"crypto/sha1" //nolint:gosec // G505: SHA-1 is the usual CertID hash of RFC 6960
 	"crypto/sha256"
@@ -78,10 +81,88 @@ type OCSPRequest struct {
 	// carried it, nil when there is none. A responder echoes it in
 	// OCSPResponseTemplate.Nonce, so that the client sees a fresh response.
 	Nonce []byte
+
+	// Signed reports whether the request carries a signature. ParseOCSPRequest
+	// does not check it: Authenticate does, or CheckSignature.
+	Signed bool
+
+	tbs       []byte // the DER TBSRequest
+	requestor []byte // the DER GeneralName of the requestor, nil when there is none
+	signature []byte // the DER Signature, nil when there is none
 }
 
-// ParseOCSPRequest parses an OCSP request in DER or BER. The request
-// signature and requestor name, if any, are not read.
+// ErrUnsignedRequest is returned by OCSPRequest.CheckSignature and
+// OCSPRequest.Authenticate for a request without a signature.
+var ErrUnsignedRequest = errors.New("pki: the OCSP request is not signed")
+
+// CheckSignature checks the signature of a signed request (RFC 6960, 4.1.2)
+// and returns the certificate it was made with, one that the request carries
+// or one of certs, whose subject is the requestor the request names. It proves
+// who asks, not that they may: build the path of the certificate with
+// VerifyCertificate, or use Authenticate. A signature that does not verify is
+// ErrInvalidSignature, and one whose certificate is not found
+// ErrCertificateNotFound.
+func (r *OCSPRequest) CheckSignature(certs []*x509.Certificate) (*x509.Certificate, error) {
+	if !r.Signed {
+		return nil, ErrUnsignedRequest
+	}
+	var sig struct {
+		Algorithm pkix.AlgorithmIdentifier
+		Signature asn1.BitString
+		Certs     []asn1.RawValue `asn1:"optional,explicit,tag:0"`
+	}
+	if err := unmarshal(r.signature, &sig); err != nil {
+		return nil, fmt.Errorf("pki: OCSP request signature: %w", err)
+	}
+	var name asn1.RawValue
+	if err := unmarshal(r.requestor, &name); err != nil {
+		return nil, fmt.Errorf("pki: OCSP requestor name: %w", err)
+	}
+	if name.Class != asn1.ClassContextSpecific || name.Tag != 4 {
+		return nil, fmt.Errorf("pki: OCSP requestor name with tag %d, want a directory name", name.Tag)
+	}
+	pool := make([]*x509.Certificate, 0, len(sig.Certs)+len(certs))
+	for _, raw := range sig.Certs {
+		c, err := x509.ParseCertificate(raw.FullBytes)
+		if err != nil {
+			return nil, fmt.Errorf("pki: OCSP request certificate: %w", err)
+		}
+		pool = append(pool, c)
+	}
+	err := ErrCertificateNotFound
+	for _, c := range append(pool, certs...) {
+		if !bytes.Equal(c.RawSubject, name.Bytes) {
+			continue
+		}
+		if err = checkDataSignature(c, sig.Algorithm, r.tbs, sig.Signature.RightAlign()); err == nil {
+			return c, nil
+		}
+	}
+	return nil, fmt.Errorf("pki: OCSP request signature: %w", err)
+}
+
+// Authenticate checks the signature of a request as CheckSignature does, and
+// that it was made with one of authorized, the certificates of the requestors
+// this responder serves, while the certificate is valid. It returns that
+// certificate. A valid signature of anyone else is ErrUntrusted, one by an
+// expired certificate ErrExpired, and an unsigned request ErrUnsignedRequest: a
+// responder that also serves anonymous requests checks Signed first.
+func (r *OCSPRequest) Authenticate(authorized []*x509.Certificate) (*x509.Certificate, error) {
+	cert, err := r.CheckSignature(authorized)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(authorized, cert.Equal) {
+		return nil, fmt.Errorf("%w: %s may not ask this OCSP responder", ErrUntrusted, cert.Subject)
+	}
+	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return nil, fmt.Errorf("%w: %s is valid from %v to %v", ErrExpired, cert.Subject, cert.NotBefore, cert.NotAfter)
+	}
+	return cert, nil
+}
+
+// ParseOCSPRequest parses an OCSP request in DER or BER. The signature, if
+// any, is not checked: see OCSPRequest.Authenticate.
 func ParseOCSPRequest(der []byte) (*OCSPRequest, error) {
 	der, err := toDER(der)
 	if err != nil {
@@ -89,6 +170,7 @@ func ParseOCSPRequest(der []byte) (*OCSPRequest, error) {
 	}
 	var req struct {
 		TBS struct {
+			Raw       asn1.RawContent
 			Version   int           `asn1:"optional,explicit,default:0,tag:0"`
 			Requestor asn1.RawValue `asn1:"optional,explicit,tag:1"`
 			Requests  []struct {
@@ -105,7 +187,13 @@ func ParseOCSPRequest(der []byte) (*OCSPRequest, error) {
 	if len(req.TBS.Requests) == 0 {
 		return nil, errors.New("pki: the OCSP request names no certificate")
 	}
-	r := &OCSPRequest{Extensions: req.TBS.Extensions}
+	r := &OCSPRequest{
+		Extensions: req.TBS.Extensions,
+		Signed:     req.Signature.FullBytes != nil,
+		tbs:        req.TBS.Raw,
+		requestor:  req.TBS.Requestor.Bytes, // encoding/asn1 keeps the [n] EXPLICIT wrapper in a RawValue
+		signature:  req.Signature.Bytes,
+	}
 	if i := slices.IndexFunc(r.Extensions, isOCSPNonce); i >= 0 {
 		r.Nonce = r.Extensions[i].Value
 	}
@@ -158,12 +246,16 @@ type OCSPResponseTemplate struct {
 // responder by its subject and carrying its certificate. key must belong to
 // responder. A revoked status always carries its reason.
 func CreateOCSPResponse(random io.Reader, template *OCSPResponseTemplate, responder *x509.Certificate, key *dstu4145.PrivateKey) ([]byte, error) {
-	responderKey, err := ParsePublicKey(responder.RawSubjectPublicKeyInfo)
+	return IssueOCSPResponse(context.Background(), random, template, responder, NewDSTUSigner(key), DSTU4145GOST34311)
+}
+
+// IssueOCSPResponse is CreateOCSPResponse signed by any key with profile: a
+// DSTU 4145, ECDSA or RSA key in memory or of a provider. ctx reaches a
+// ContextSigner.
+func IssueOCSPResponse(ctx context.Context, random io.Reader, template *OCSPResponseTemplate, responder *x509.Certificate, signer crypto.Signer, profile SignatureProfile) ([]byte, error) {
+	key, err := newSigningKey(signer, profile, responder.RawSubjectPublicKeyInfo, "OCSP responder")
 	if err != nil {
 		return nil, err
-	}
-	if !responderKey.belongsTo(key) {
-		return nil, errors.New("pki: the private key does not belong to the OCSP responder")
 	}
 	extensions := template.Extensions
 	if template.Nonce != nil {
@@ -232,19 +324,23 @@ func CreateOCSPResponse(random io.Reader, template *OCSPResponseTemplate, respon
 	if err != nil {
 		return nil, fmt.Errorf("pki: ResponseData: %w", err)
 	}
-	signature, err := signDSTU(random, key, responderKey.DKE, tbs)
+	signatureAlg, err := key.algorithmDER()
+	if err != nil {
+		return nil, err
+	}
+	signature, err := key.signData(ctx, random, tbs)
 	if err != nil {
 		return nil, err
 	}
 	basic, err := asn1.Marshal(struct {
 		TBS       asn1.RawValue
-		Algorithm pkix.AlgorithmIdentifier
+		Algorithm asn1.RawValue
 		Signature asn1.BitString
 		Certs     []asn1.RawValue `asn1:"explicit,tag:0"`
 	}{
 		asn1.RawValue{FullBytes: tbs},
-		pkix.AlgorithmIdentifier{Algorithm: oidDSTU4145LE},
-		asn1.BitString{Bytes: signature, BitLength: 8 * len(signature)},
+		asn1.RawValue{FullBytes: signatureAlg},
+		signature,
 		[]asn1.RawValue{{FullBytes: responder.Raw}},
 	})
 	if err != nil {

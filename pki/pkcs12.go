@@ -2,19 +2,20 @@ package pki
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
-	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math/bits"
 	"slices"
-	"unicode/utf16"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
 	"github.com/h0rn3t/uacrypto/dstu9311"
@@ -29,14 +30,65 @@ var ErrIncorrectPassword = errors.New("pki: incorrect password")
 // without the key agreement key of IIT.
 var ErrNoKeyAgreementKey = errors.New("pki: no key agreement key in the PKCS#8 key")
 
-// maxIterations bounds the iteration counts read from a file, so that a
-// crafted one cannot keep the CPU busy for hours; IIT writes 10000.
+// maxIterations bounds the iteration counts read from a file, each and all
+// together, so that a crafted one cannot keep the CPU busy for hours; IIT
+// writes 10000.
 const maxIterations = 1 << 24
+
+// kdfBudget is what is left of maxIterations for one file.
+type kdfBudget int
+
+func (b *kdfBudget) take(iterations int) error {
+	if iterations < 1 || iterations > int(*b) {
+		return fmt.Errorf("pki: key derivation with %d iterations", iterations)
+	}
+	*b -= kdfBudget(iterations)
+	return nil
+}
+
+// hmacOIDs are the PRFs of PBKDF2 besides HMAC GOST 34.311 (RFC 8018, B.1.2).
+var hmacOIDs = map[crypto.Hash]asn1.ObjectIdentifier{
+	crypto.SHA224: {1, 2, 840, 113549, 2, 8},
+	crypto.SHA256: {1, 2, 840, 113549, 2, 9},
+	crypto.SHA384: {1, 2, 840, 113549, 2, 10},
+	crypto.SHA512: {1, 2, 840, 113549, 2, 11},
+}
+
+// macOIDs are the digests of a PKCS#12 MAC besides GOST 34.311.
+var macOIDs = map[crypto.Hash]asn1.ObjectIdentifier{
+	crypto.SHA224: {2, 16, 840, 1, 101, 3, 4, 2, 4},
+	crypto.SHA256: oidSHA256,
+	crypto.SHA384: oidSHA384,
+	crypto.SHA512: oidSHA512,
+}
+
+// kdfHash returns the hash function that alg names in oids, or GOST 34.311
+// for gost.
+func kdfHash(alg pkix.AlgorithmIdentifier, oids map[crypto.Hash]asn1.ObjectIdentifier, gost asn1.ObjectIdentifier) (crypto.Hash, error) {
+	if alg.Algorithm.Equal(gost) {
+		return 0, nil
+	}
+	for h, oid := range oids {
+		if alg.Algorithm.Equal(oid) && noParameters(alg) {
+			return h, nil
+		}
+	}
+	return 0, fmt.Errorf("pki: key derivation with %v: %w", alg.Algorithm, x509.ErrUnsupportedAlgorithm)
+}
+
+// newKDFHash returns the constructor of h, 0 for GOST 34.311.
+func newKDFHash(h crypto.Hash) func() hash.Hash {
+	if h == 0 {
+		return gost34311.New
+	}
+	return h.New
+}
 
 var (
 	oidPBES2         = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 13}
 	oidPBKDF2        = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 5, 12}
 	oidHMACGOST34311 = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 1, 2}
+	oidAES256CBC     = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 1, 42}
 	oidGOST28147OFB  = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 1, 1, 2}
 	oidGOST28147CFB  = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 1, 1, 3}
 
@@ -63,7 +115,7 @@ type pbes2Params struct {
 	}
 	Scheme struct {
 		Algorithm asn1.ObjectIdentifier
-		Params    gost28147Params
+		Params    asn1.RawValue // gost28147Params, or the IV of AES in an OCTET STRING
 	}
 }
 
@@ -117,17 +169,23 @@ type encryptedPrivateKeyInfo struct {
 // cryptonite and jkurwa write it, and returns the PKCS#8 key inside for
 // ParsePKCS8PrivateKey: PBES2 with PBKDF2 on HMAC GOST 34.311 over the
 // password in UTF-8, and GOST 28147-89 in CFB or in gamma mode with the DKE
-// of its parameters, ДКЕ №1 when they omit it. A password that decrypts the
+// of its parameters, ДКЕ №1 when they omit it. It also reads what
+// EncryptPKCS8PrivateKeyAES and OpenSSL write: AES-256-CBC under PBKDF2 on
+// HMAC with SHA-224, SHA-256, SHA-384 or SHA-512. A password that decrypts the
 // key to something other than DER is an error wrapping ErrIncorrectPassword.
+//
+// The format has no MAC: a changed file can decrypt to another key. Keys in
+// PKCS#12 are protected from that.
 func DecryptPKCS8PrivateKey(der []byte, password string) ([]byte, error) {
 	var info encryptedPrivateKeyInfo
 	if err := unmarshal(der, &info); err != nil {
 		return nil, fmt.Errorf("pki: EncryptedPrivateKeyInfo: %w", err)
 	}
-	return decryptPBES2(info.Algorithm, info.Data, password)
+	budget := kdfBudget(maxIterations)
+	return decryptPBES2(info.Algorithm, info.Data, password, &budget)
 }
 
-func decryptPBES2(alg pkix.AlgorithmIdentifier, data []byte, password string) ([]byte, error) {
+func decryptPBES2(alg pkix.AlgorithmIdentifier, data []byte, password string, budget *kdfBudget) ([]byte, error) {
 	if !alg.Algorithm.Equal(oidPBES2) {
 		return nil, fmt.Errorf("pki: encryption %v: %w", alg.Algorithm, x509.ErrUnsupportedAlgorithm)
 	}
@@ -136,18 +194,50 @@ func decryptPBES2(alg pkix.AlgorithmIdentifier, data []byte, password string) ([
 		return nil, fmt.Errorf("pki: PBES2 parameters: %w", err)
 	}
 	kdf := params.KDF
-	if !kdf.Algorithm.Equal(oidPBKDF2) || !kdf.Params.PRF.Algorithm.Equal(oidHMACGOST34311) {
-		return nil, fmt.Errorf("pki: key derivation %v with %v: %w", kdf.Algorithm, kdf.Params.PRF.Algorithm, x509.ErrUnsupportedAlgorithm)
+	if !kdf.Algorithm.Equal(oidPBKDF2) {
+		return nil, fmt.Errorf("pki: key derivation %v: %w", kdf.Algorithm, x509.ErrUnsupportedAlgorithm)
 	}
-	if kdf.Params.Iterations < 1 || kdf.Params.Iterations > maxIterations {
-		return nil, fmt.Errorf("pki: PBKDF2 with %d iterations", kdf.Params.Iterations)
+	prf, err := kdfHash(kdf.Params.PRF, hmacOIDs, oidHMACGOST34311)
+	if err != nil {
+		return nil, err
 	}
-	key, err := pbkdf2.Key(gost34311.New, password, kdf.Params.Salt, kdf.Params.Iterations, dstu9311.KeySize)
+	// both ciphers take 32 bytes; the parameters are checked before the work
+	var gost gost28147Params
+	var iv []byte
+	aesCBC := params.Scheme.Algorithm.Equal(oidAES256CBC)
+	switch {
+	case aesCBC:
+		if err := unmarshal(params.Scheme.Params.FullBytes, &iv); err != nil {
+			return nil, fmt.Errorf("pki: AES IV: %w", err)
+		}
+		if len(iv) != aes.BlockSize {
+			return nil, fmt.Errorf("pki: AES IV of %d bytes", len(iv))
+		}
+		if kdf.Params.KeyLength != 0 && kdf.Params.KeyLength != 32 {
+			return nil, fmt.Errorf("pki: AES-256 key of %d bytes", kdf.Params.KeyLength)
+		}
+		if len(data) == 0 || len(data)%aes.BlockSize != 0 {
+			return nil, fmt.Errorf("pki: AES-CBC data of %d bytes", len(data))
+		}
+	default:
+		if err := unmarshal(params.Scheme.Params.FullBytes, &gost); err != nil {
+			return nil, fmt.Errorf("pki: encryption scheme %v: %w", params.Scheme.Algorithm, errors.Join(err, x509.ErrUnsupportedAlgorithm))
+		}
+	}
+	if err := budget.take(kdf.Params.Iterations); err != nil {
+		return nil, err
+	}
+	key, err := pbkdf2.Key(newKDFHash(prf), password, kdf.Params.Salt, kdf.Params.Iterations, dstu9311.KeySize)
 	if err != nil {
 		return nil, fmt.Errorf("pki: PBKDF2: %w", err)
 	}
-	plain, err := gost28147Decrypt(params.Scheme.Algorithm, params.Scheme.Params, key, data)
-	clear(key)
+	defer clear(key)
+	var plain []byte
+	if aesCBC {
+		plain, err = decryptAESCBC(key, iv, data)
+	} else {
+		plain, err = gost28147Decrypt(params.Scheme.Algorithm, gost, key, data)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +247,86 @@ func decryptPBES2(alg pkix.AlgorithmIdentifier, data []byte, password string) ([
 		return nil, ErrIncorrectPassword
 	}
 	return plain, nil
+}
+
+// decryptAESCBC decrypts data, whole blocks, and takes the padding of
+// RFC 8018, 6.1.1 off. Bad padding is ErrIncorrectPassword, the same error as
+// for a plaintext that is not DER.
+func decryptAESCBC(key, iv, data []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("pki: %w", err)
+	}
+	plain := make([]byte, len(data))
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, data)
+	n := int(plain[len(plain)-1])
+	if n < 1 || n > aes.BlockSize || !bytes.Equal(plain[len(plain)-n:], bytes.Repeat([]byte{byte(n)}, n)) {
+		clear(plain)
+		return nil, ErrIncorrectPassword
+	}
+	return plain[:len(plain)-n], nil
+}
+
+// EncryptPKCS8PrivateKeyAES encrypts a PKCS#8 key in DER for OpenSSL, Java
+// and DecryptPKCS8PrivateKey: PBES2 with AES-256-CBC under PBKDF2 on HMAC with
+// hash, crypto.SHA224, SHA256, SHA384 or SHA512, in iterations rounds. It
+// reads the 16-byte salt and then the IV from random, normally
+// crypto/rand.Reader. The format does not protect the key from change.
+func EncryptPKCS8PrivateKeyAES(random io.Reader, pkcs8 []byte, password string, hash crypto.Hash, iterations int) ([]byte, error) {
+	if hmacOIDs[hash] == nil {
+		return nil, fmt.Errorf("pki: PBKDF2 with hash %d: %w", hash, x509.ErrUnsupportedAlgorithm)
+	}
+	return encryptPKCS8(random, pkcs8, password, hash, iterations)
+}
+
+// encryptPKCS8 encrypts with AES under hash or, when it is 0, as
+// EncryptPKCS8PrivateKey does.
+func encryptPKCS8(random io.Reader, der []byte, password string, hash crypto.Hash, iterations int) ([]byte, error) {
+	if hash == 0 {
+		return EncryptPKCS8PrivateKey(random, der, password, iterations)
+	}
+	if iterations < 1 || iterations > maxIterations {
+		return nil, fmt.Errorf("pki: PBKDF2 with %d iterations", iterations)
+	}
+	var params pbes2Params
+	params.KDF.Algorithm = oidPBKDF2
+	params.KDF.Params.Salt = make([]byte, 16)
+	params.KDF.Params.Iterations = iterations
+	params.KDF.Params.PRF = pkix.AlgorithmIdentifier{Algorithm: hmacOIDs[hash], Parameters: asn1.NullRawValue}
+	params.Scheme.Algorithm = oidAES256CBC
+	iv := make([]byte, aes.BlockSize)
+	if _, err := io.ReadFull(random, params.KDF.Params.Salt); err != nil {
+		return nil, fmt.Errorf("pki: salt: %w", err)
+	}
+	if _, err := io.ReadFull(random, iv); err != nil {
+		return nil, fmt.Errorf("pki: IV: %w", err)
+	}
+	params.Scheme.Params = asn1.RawValue{Tag: asn1.TagOctetString, Bytes: iv}
+	key, err := pbkdf2.Key(hash.New, password, params.KDF.Params.Salt, iterations, 32)
+	if err != nil {
+		return nil, fmt.Errorf("pki: PBKDF2: %w", err)
+	}
+	block, err := aes.NewCipher(key)
+	clear(key)
+	if err != nil {
+		return nil, fmt.Errorf("pki: %w", err)
+	}
+	pad := aes.BlockSize - len(der)%aes.BlockSize
+	data := slices.Concat(der, bytes.Repeat([]byte{byte(pad)}, pad))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(data, data)
+	return marshalPBES2(params, data)
+}
+
+// marshalPBES2 returns the EncryptedPrivateKeyInfo of data.
+func marshalPBES2(params pbes2Params, data []byte) ([]byte, error) {
+	der, err := asn1.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("pki: PBES2 parameters: %w", err)
+	}
+	return asn1.Marshal(encryptedPrivateKeyInfo{
+		Algorithm: pkix.AlgorithmIdentifier{Algorithm: oidPBES2, Parameters: asn1.RawValue{FullBytes: der}},
+		Data:      data,
+	})
 }
 
 // EncryptPKCS8PrivateKey encrypts a PKCS#8 key in DER as IIT and cryptonite
@@ -174,12 +344,11 @@ func EncryptPKCS8PrivateKey(random io.Reader, pkcs8 []byte, password string, ite
 	params.KDF.Params.Iterations = iterations
 	params.KDF.Params.PRF = pkix.AlgorithmIdentifier{Algorithm: oidHMACGOST34311, Parameters: asn1.NullRawValue}
 	params.Scheme.Algorithm = oidGOST28147CFB
-	params.Scheme.Params.IV = make([]byte, dstu9311.BlockSize)
-	params.Scheme.Params.DKE = dstu9311.PackDKE(dstu9311.DKE1())
+	scheme := gost28147Params{IV: make([]byte, dstu9311.BlockSize), DKE: dstu9311.PackDKE(dstu9311.DKE1())}
 	if _, err := io.ReadFull(random, params.KDF.Params.Salt); err != nil {
 		return nil, fmt.Errorf("pki: salt: %w", err)
 	}
-	if _, err := io.ReadFull(random, params.Scheme.Params.IV); err != nil {
+	if _, err := io.ReadFull(random, scheme.IV); err != nil {
 		return nil, fmt.Errorf("pki: IV: %w", err)
 	}
 
@@ -193,17 +362,15 @@ func EncryptPKCS8PrivateKey(random io.Reader, pkcs8 []byte, password string, ite
 		return nil, fmt.Errorf("pki: %w", err)
 	}
 	data := make([]byte, len(pkcs8))
-	cipher.NewCFBEncrypter(block, params.Scheme.Params.IV).XORKeyStream(data, pkcs8) //nolint:staticcheck // SA1019: the mode the key files use
+	cipher.NewCFBEncrypter(block, scheme.IV).XORKeyStream(data, pkcs8) //nolint:staticcheck // SA1019: the mode the key files use
 	dstu9311.Destroy(block)
 
-	der, err := asn1.Marshal(params)
+	rawScheme, err := asn1.Marshal(scheme)
 	if err != nil {
-		return nil, fmt.Errorf("pki: PBES2 parameters: %w", err)
+		return nil, fmt.Errorf("pki: GOST 28147-89 parameters: %w", err)
 	}
-	return asn1.Marshal(encryptedPrivateKeyInfo{
-		Algorithm: pkix.AlgorithmIdentifier{Algorithm: oidPBES2, Parameters: asn1.RawValue{FullBytes: der}},
-		Data:      data,
-	})
+	params.Scheme.Params = asn1.RawValue{FullBytes: rawScheme}
+	return marshalPBES2(params, data)
 }
 
 // ParsePKCS8KeyAgreementKey returns the second key that IIT keeps in the
@@ -254,7 +421,8 @@ func ParsePKCS8KeyAgreementKey(der []byte) (*dstu4145.PrivateKey, error) {
 	if err := unmarshal(curveParams, &params); err != nil {
 		return nil, fmt.Errorf("pki: key agreement key parameters: %w", err)
 	}
-	curve, err := parseCurve(params.Curve.FullBytes, true)
+	_, onb, _ := dstuKeyAlgorithm(pkcs8.Algorithm.Algorithm)
+	curve, err := parseCurve(params.Curve.FullBytes, true, onb)
 	if err != nil {
 		return nil, err
 	}
@@ -280,6 +448,16 @@ type PFX struct {
 	Certificates []*x509.Certificate
 }
 
+// pfxBag is a bag of a PKCS#12 file: a private key, an X.509 certificate or,
+// with neither, a bag of another kind.
+type pfxBag struct {
+	id         asn1.ObjectIdentifier
+	pkcs8      []byte
+	plainKey   bool // pkcs8 came from a KeyBag
+	cert       *x509.Certificate
+	attributes asn1.RawValue
+}
+
 type pfxContainer struct {
 	Version  int
 	AuthSafe struct {
@@ -299,10 +477,37 @@ type pfxContainer struct {
 // DecodePFX opens a PKCS#12 file in DER or BER as IIT and cryptonite write
 // it: a MAC on HMAC GOST 34.311, keys in PKCS#8 encrypted as
 // DecryptPKCS8PrivateKey reads, and X.509 certificates, in the clear or
-// encrypted the same way. Keys come in the order of the file, the key
+// encrypted the same way. A MAC on SHA-224, SHA-256, SHA-384 or SHA-512 is
+// read too. Keys come in the order of the file, the key
 // agreement key of a PKCS#8 key right after it; other bags are skipped. A
-// MAC that does not match is an error wrapping ErrIncorrectPassword.
+// MAC that does not match is an error wrapping ErrIncorrectPassword. A key
+// other than DSTU 4145 is an error: DecodePKCS12 reads those, and keeps the
+// names of the keys and their certificates.
 func DecodePFX(data []byte, password string) (*PFX, error) {
+	bags, err := openPFX(data, password, false)
+	if err != nil {
+		return nil, err
+	}
+	out := new(PFX)
+	for i, b := range bags {
+		switch {
+		case b.pkcs8 != nil && !b.plainKey:
+			if out.Keys, err = appendPKCS8Keys(out.Keys, b.pkcs8); err != nil {
+				for _, rest := range bags[i:] {
+					clear(rest.pkcs8)
+				}
+				return nil, err
+			}
+		case b.cert != nil:
+			out.Certificates = append(out.Certificates, b.cert)
+		}
+	}
+	return out, nil
+}
+
+// openPFX checks the MAC of a PKCS#12 file and returns its bags with the keys
+// decrypted. needMAC makes a file without a MAC an error.
+func openPFX(data []byte, password string, needMAC bool) ([]pfxBag, error) {
 	der, err := toDER(data)
 	if err != nil {
 		return nil, err
@@ -314,19 +519,21 @@ func DecodePFX(data []byte, password string) (*PFX, error) {
 	if !pfx.AuthSafe.ContentType.Equal(oidData) {
 		return nil, fmt.Errorf("pki: PFX content %v, want data", pfx.AuthSafe.ContentType)
 	}
+	budget := kdfBudget(maxIterations)
 	authSafe := pfx.AuthSafe.Content
 	if mac := pfx.MacData; mac.Mac.Algorithm.Algorithm != nil {
-		if !mac.Mac.Algorithm.Algorithm.Equal(oidGOST34311) {
-			return nil, fmt.Errorf("pki: PFX MAC on %v: %w", mac.Mac.Algorithm.Algorithm, x509.ErrUnsupportedAlgorithm)
+		macHash, err := kdfHash(mac.Mac.Algorithm, macOIDs, oidGOST34311)
+		if err != nil {
+			return nil, fmt.Errorf("pki: PFX MAC: %w", err)
 		}
-		if mac.Iterations < 1 || mac.Iterations > maxIterations {
-			return nil, fmt.Errorf("pki: PFX MAC with %d iterations", mac.Iterations)
+		if err := budget.take(mac.Iterations); err != nil {
+			return nil, fmt.Errorf("pki: PFX MAC: %w", err)
 		}
-		h := hmac.New(gost34311.New, pfxMACKey(password, mac.Salt, mac.Iterations))
-		h.Write(authSafe)
-		if !hmac.Equal(h.Sum(nil), mac.Mac.Digest) {
+		if !hmac.Equal(pfxMAC(macHash, password, mac.Salt, mac.Iterations, authSafe), mac.Mac.Digest) {
 			return nil, ErrIncorrectPassword
 		}
+	} else if needMAC {
+		return nil, errors.New("pki: PKCS#12 file without a MAC")
 	}
 
 	var contents []struct {
@@ -336,13 +543,19 @@ func DecodePFX(data []byte, password string) (*PFX, error) {
 	if err := unmarshal(authSafe, &contents); err != nil {
 		return nil, fmt.Errorf("pki: AuthenticatedSafe: %w", err)
 	}
-	out := new(PFX)
+	var bags []pfxBag
+	fail := func(err error) ([]pfxBag, error) {
+		for _, b := range bags {
+			clear(b.pkcs8)
+		}
+		return nil, err
+	}
 	for _, c := range contents {
-		var bags []byte
+		var safe []byte
 		switch {
 		case c.ContentType.Equal(oidData):
-			if err := unmarshal(c.Content.Bytes, &bags); err != nil {
-				return nil, fmt.Errorf("pki: SafeContents: %w", err)
+			if err := unmarshal(c.Content.Bytes, &safe); err != nil {
+				return fail(fmt.Errorf("pki: SafeContents: %w", err))
 			}
 		case c.ContentType.Equal(oidEncryptedData):
 			var ed struct {
@@ -354,92 +567,217 @@ func DecodePFX(data []byte, password string) (*PFX, error) {
 				}
 			}
 			if err := unmarshal(c.Content.Bytes, &ed); err != nil {
-				return nil, fmt.Errorf("pki: EncryptedData: %w", err)
+				return fail(fmt.Errorf("pki: EncryptedData: %w", err))
 			}
-			if bags, err = decryptPBES2(ed.Info.Algorithm, ed.Info.Content, password); err != nil {
-				return nil, err
+			if safe, err = decryptPBES2(ed.Info.Algorithm, ed.Info.Content, password, &budget); err != nil {
+				return fail(err)
 			}
 		default:
-			return nil, fmt.Errorf("pki: PFX content %v: %w", c.ContentType, x509.ErrUnsupportedAlgorithm)
+			return fail(fmt.Errorf("pki: PFX content %v: %w", c.ContentType, x509.ErrUnsupportedAlgorithm))
 		}
-		if err := out.addBags(bags, password); err != nil {
-			return nil, err
+		if bags, err = appendBags(bags, safe, password, &budget); err != nil {
+			return fail(err)
 		}
 	}
-	return out, nil
+	return bags, nil
 }
 
-// addBags adds the keys and certificates of SafeContents in DER to p.
-func (p *PFX) addBags(der []byte, password string) error {
+// appendBags appends the bags of SafeContents in DER to out.
+func appendBags(out []pfxBag, der []byte, password string, budget *kdfBudget) ([]pfxBag, error) {
 	var bags []struct {
 		ID         asn1.ObjectIdentifier
 		Value      asn1.RawValue `asn1:"explicit,tag:0"`
 		Attributes asn1.RawValue `asn1:"optional,set"`
 	}
 	if err := unmarshal(der, &bags); err != nil {
-		return fmt.Errorf("pki: SafeContents: %w", err)
+		return out, fmt.Errorf("pki: SafeContents: %w", err)
 	}
 	for _, bag := range bags {
+		b := pfxBag{id: bag.ID, attributes: bag.Attributes}
 		switch {
 		case bag.ID.Equal(oidShroudedKeyBag):
-			pkcs8, err := DecryptPKCS8PrivateKey(bag.Value.Bytes, password)
-			if err != nil {
-				return err
+			var info encryptedPrivateKeyInfo
+			if err := unmarshal(bag.Value.Bytes, &info); err != nil {
+				return out, fmt.Errorf("pki: EncryptedPrivateKeyInfo: %w", err)
 			}
-			if p.Keys, err = appendPKCS8Keys(p.Keys, pkcs8); err != nil {
-				return err
+			var err error
+			if b.pkcs8, err = decryptPBES2(info.Algorithm, info.Data, password, budget); err != nil {
+				return out, err
 			}
+		case bag.ID.Equal(oidKeyBag):
+			b.pkcs8, b.plainKey = slices.Clone(bag.Value.Bytes), true
 		case bag.ID.Equal(oidCertBag):
 			var cb struct {
 				ID    asn1.ObjectIdentifier
 				Value []byte `asn1:"explicit,tag:0"`
 			}
 			if err := unmarshal(bag.Value.Bytes, &cb); err != nil {
-				return fmt.Errorf("pki: CertBag: %w", err)
+				return out, fmt.Errorf("pki: CertBag: %w", err)
 			}
 			if !cb.ID.Equal(oidX509CertificateBag) {
-				continue
+				break
 			}
-			cert, err := x509.ParseCertificate(cb.Value)
-			if err != nil {
-				return fmt.Errorf("pki: PFX certificate: %w", err)
+			var err error
+			if b.cert, err = x509.ParseCertificate(cb.Value); err != nil {
+				return out, fmt.Errorf("pki: PFX certificate: %w", err)
 			}
-			p.Certificates = append(p.Certificates, cert)
 		}
+		out = append(out, b)
 	}
-	return nil
+	return out, nil
 }
 
-// pfxMACKey derives the HMAC key of a PFX MAC on GOST 34.311 (RFC 7292,
-// appendix B, with ID 3) from the password in UTF-16 big-endian with two
-// zero bytes at the end.
-func pfxMACKey(password string, salt []byte, iterations int) []byte {
-	var pass []byte
-	for _, c := range utf16.Encode([]rune(password)) {
-		pass = binary.BigEndian.AppendUint16(pass, c)
-	}
-	pass = append(pass, 0, 0)
+// pfxMAC returns the MAC of a PKCS#12 file over authSafe: HMAC under h, 0 for
+// GOST 34.311, with the key of RFC 7292, appendix B, for ID 3 from the
+// password in UTF-16 big-endian with two zero bytes at the end. The key is
+// one hash long, so the first block of the derivation is all of it.
+func pfxMAC(h crypto.Hash, password string, salt []byte, iterations int, authSafe []byte) []byte {
+	newHash := newKDFHash(h)
+	d := newHash()
+	blockSize := d.BlockSize()
+	pass := append(jksPassword(password), 0, 0)
+	defer clear(pass)
 	// fill repeats b up to a whole number of blocks
 	fill := func(b []byte) []byte {
 		if len(b) == 0 {
 			return nil
 		}
-		out := make([]byte, (len(b)+gost34311.BlockSize-1)/gost34311.BlockSize*gost34311.BlockSize)
+		out := make([]byte, (len(b)+blockSize-1)/blockSize*blockSize)
 		for i := range out {
 			out[i] = b[i%len(b)]
 		}
 		return out
 	}
-	h := gost34311.New()
-	h.Write(bytes.Repeat([]byte{3}, gost34311.BlockSize))
-	h.Write(fill(salt))
-	h.Write(fill(pass))
-	a := h.Sum(nil)
+	d.Write(bytes.Repeat([]byte{3}, blockSize))
+	d.Write(fill(salt))
+	d.Write(fill(pass))
+	key := d.Sum(nil)
 	for range iterations - 1 {
-		sum := gost34311.Sum(a)
-		a = sum[:]
+		d.Reset()
+		d.Write(key)
+		key = d.Sum(key[:0])
 	}
-	return a
+	mac := hmac.New(newHash, key)
+	clear(key)
+	mac.Write(authSafe)
+	return mac.Sum(nil)
+}
+
+type safeBag struct {
+	ID         asn1.ObjectIdentifier
+	Value      asn1.RawValue
+	Attributes []attribute `asn1:"optional,set"`
+}
+
+// explicit0 wraps der in [0] EXPLICIT.
+func explicit0(der []byte) asn1.RawValue {
+	return asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: der}
+}
+
+func marshalCertBag(cert *x509.Certificate) ([]byte, error) {
+	cb, err := asn1.Marshal(struct {
+		ID    asn1.ObjectIdentifier
+		Value []byte `asn1:"explicit,tag:0"`
+	}{oidX509CertificateBag, cert.Raw})
+	if err != nil {
+		return nil, fmt.Errorf("pki: CertBag: %w", err)
+	}
+	return cb, nil
+}
+
+// iitLocalKeyID is the localKeyID IIT marks a key with, the GOST 34.311 hash
+// of the key's BIT STRING, which is also the SKI of its certificate.
+func iitLocalKeyID(pub *dstu4145.PublicKey) ([]byte, error) {
+	le := pub.Bytes()
+	slices.Reverse(le)
+	point, err := asn1.Marshal(le)
+	if err != nil {
+		return nil, fmt.Errorf("pki: public key: %w", err)
+	}
+	sum := gost34311.Sum(point)
+	return sum[:], nil
+}
+
+// check checks p for a file whose keys and encrypted certificates take
+// encryptions derivations besides the one of the MAC: openPFX bounds the
+// iterations of all of them together.
+func (p PKCS12Protection) check(encryptions int) error {
+	if p.Iterations < 1 || p.Iterations > maxIterations/(encryptions+1) {
+		return fmt.Errorf("pki: PFX with %d iterations for the MAC and each of %d encryptions, more than %d in all", p.Iterations, encryptions, maxIterations)
+	}
+	if p.Hash != 0 && hmacOIDs[p.Hash] == nil || p.MACHash != 0 && macOIDs[p.MACHash] == nil {
+		return fmt.Errorf("pki: PFX with hashes %d and %d: %w", p.Hash, p.MACHash, x509.ErrUnsupportedAlgorithm)
+	}
+	return nil
+}
+
+// sealPFX returns the PKCS#12 file with a SafeContents for each of plain and
+// one encrypted under p for encrypted, unless it is empty, and the MAC of p.
+func sealPFX(random io.Reader, plain [][]safeBag, encrypted []safeBag, password string, p PKCS12Protection) ([]byte, error) {
+	type contentInfo struct {
+		ContentType asn1.ObjectIdentifier
+		Content     asn1.RawValue
+	}
+	var contents []contentInfo
+	for _, bags := range plain {
+		safe, err := asn1.Marshal(bags)
+		if err != nil {
+			return nil, fmt.Errorf("pki: SafeContents: %w", err)
+		}
+		octets, err := asn1.Marshal(safe)
+		if err != nil {
+			return nil, fmt.Errorf("pki: SafeContents: %w", err)
+		}
+		contents = append(contents, contentInfo{oidData, explicit0(octets)})
+	}
+	if len(encrypted) != 0 {
+		safe, err := asn1.Marshal(encrypted)
+		if err != nil {
+			return nil, fmt.Errorf("pki: SafeContents: %w", err)
+		}
+		der, err := encryptPKCS8(random, safe, password, p.Hash, p.Iterations)
+		if err != nil {
+			return nil, err
+		}
+		var info encryptedPrivateKeyInfo
+		if err := unmarshal(der, &info); err != nil {
+			return nil, fmt.Errorf("pki: SafeContents: %w", err)
+		}
+		type encryptedContentInfo struct {
+			ContentType asn1.ObjectIdentifier
+			Algorithm   pkix.AlgorithmIdentifier
+			Content     []byte `asn1:"tag:0"`
+		}
+		ed, err := asn1.Marshal(struct {
+			Version int
+			Info    encryptedContentInfo
+		}{0, encryptedContentInfo{oidData, info.Algorithm, info.Data}})
+		if err != nil {
+			return nil, fmt.Errorf("pki: EncryptedData: %w", err)
+		}
+		contents = append(contents, contentInfo{oidEncryptedData, explicit0(ed)})
+	}
+	authSafe, err := asn1.Marshal(contents)
+	if err != nil {
+		return nil, fmt.Errorf("pki: AuthenticatedSafe: %w", err)
+	}
+
+	var pfx pfxContainer
+	pfx.Version = 3
+	pfx.AuthSafe.ContentType = oidData
+	pfx.AuthSafe.Content = authSafe
+	pfx.MacData.Salt = make([]byte, 32)
+	if _, err := io.ReadFull(random, pfx.MacData.Salt); err != nil {
+		return nil, fmt.Errorf("pki: MAC salt: %w", err)
+	}
+	pfx.MacData.Iterations = p.Iterations
+	macAlg := oidGOST34311
+	if p.MACHash != 0 {
+		macAlg = macOIDs[p.MACHash]
+	}
+	pfx.MacData.Mac.Algorithm = pkix.AlgorithmIdentifier{Algorithm: macAlg, Parameters: asn1.NullRawValue}
+	pfx.MacData.Mac.Digest = pfxMAC(p.MACHash, password, pfx.MacData.Salt, p.Iterations, authSafe)
+	return asn1.Marshal(pfx)
 }
 
 // EncodePFX writes p as a PKCS#12 file that DecodePFX and cryptonite read:
@@ -448,37 +786,21 @@ func pfxMACKey(password string, salt []byte, iterations int) []byte {
 // EncryptPKCS8PrivateKey, the certificates in the clear, and a MAC on HMAC
 // GOST 34.311 over a 32-byte salt. Like IIT, it marks each key and the
 // certificate of a key with localKeyID, the SKI of the key; friendlyName is
-// not written. Key derivation and the MAC take iterations rounds; IIT uses
-// 10000. To change the password of a PFX, decode it with the old password
-// and encode it with the new one.
+// not written. The MAC and each key take iterations rounds, at most 2^24 in
+// all; IIT uses 10000. EncodePKCS12 writes names, chains and other keys and profiles, and
+// ChangePKCS12Password changes the password without losing any of them.
 func EncodePFX(random io.Reader, p *PFX, password string, iterations int) ([]byte, error) {
-	if iterations < 1 || iterations > maxIterations {
-		return nil, fmt.Errorf("pki: PFX with %d iterations", iterations)
+	protection := PKCS12Protection{Iterations: iterations}
+	if err := protection.check(len(p.Keys)); err != nil {
+		return nil, err
 	}
-	type attribute struct {
-		ID     asn1.ObjectIdentifier
-		Values []asn1.RawValue `asn1:"set"`
-	}
-	type safeBag struct {
-		ID         asn1.ObjectIdentifier
-		Value      asn1.RawValue
-		Attributes []attribute `asn1:"optional,set"`
-	}
-	explicit0 := func(der []byte) asn1.RawValue {
-		return asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: der}
-	}
-	// IIT marks each key with localKeyID, the GOST 34.311 hash of the key's
-	// BIT STRING, which is also the SKI of its certificate.
 	localKeyID := func(pub *dstu4145.PublicKey) ([]attribute, error) {
-		le := pub.Bytes()
-		slices.Reverse(le)
-		point, err := asn1.Marshal(le)
+		id, err := iitLocalKeyID(pub)
 		if err != nil {
-			return nil, fmt.Errorf("pki: public key: %w", err)
+			return nil, err
 		}
-		sum := gost34311.Sum(point)
-		id := asn1.RawValue{Tag: asn1.TagOctetString, Bytes: sum[:]}
-		return []attribute{{oidLocalKeyID, []asn1.RawValue{id}}}, nil
+		b := storeBag{localKeyID: id}
+		return b.safeAttributes()
 	}
 	var bags []safeBag
 	for _, key := range p.Keys {
@@ -498,12 +820,9 @@ func EncodePFX(random io.Reader, p *PFX, password string, iterations int) ([]byt
 		bags = append(bags, safeBag{oidShroudedKeyBag, explicit0(encrypted), attrs})
 	}
 	for _, cert := range p.Certificates {
-		cb, err := asn1.Marshal(struct {
-			ID    asn1.ObjectIdentifier
-			Value []byte `asn1:"explicit,tag:0"`
-		}{oidX509CertificateBag, cert.Raw})
+		cb, err := marshalCertBag(cert)
 		if err != nil {
-			return nil, fmt.Errorf("pki: CertBag: %w", err)
+			return nil, err
 		}
 		var attrs []attribute
 		if key, err := p.KeyFor(cert); err == nil {
@@ -513,33 +832,7 @@ func EncodePFX(random io.Reader, p *PFX, password string, iterations int) ([]byt
 		}
 		bags = append(bags, safeBag{oidCertBag, explicit0(cb), attrs})
 	}
-	safeContents, err := asn1.Marshal(bags)
-	if err != nil {
-		return nil, fmt.Errorf("pki: SafeContents: %w", err)
-	}
-	type contentInfo struct {
-		ContentType asn1.ObjectIdentifier
-		Content     []byte `asn1:"explicit,tag:0"`
-	}
-	authSafe, err := asn1.Marshal([]contentInfo{{oidData, safeContents}})
-	if err != nil {
-		return nil, fmt.Errorf("pki: AuthenticatedSafe: %w", err)
-	}
-
-	var pfx pfxContainer
-	pfx.Version = 3
-	pfx.AuthSafe.ContentType = oidData
-	pfx.AuthSafe.Content = authSafe
-	pfx.MacData.Salt = make([]byte, 32)
-	if _, err := io.ReadFull(random, pfx.MacData.Salt); err != nil {
-		return nil, fmt.Errorf("pki: MAC salt: %w", err)
-	}
-	pfx.MacData.Iterations = iterations
-	pfx.MacData.Mac.Algorithm = pkix.AlgorithmIdentifier{Algorithm: oidGOST34311, Parameters: asn1.NullRawValue}
-	h := hmac.New(gost34311.New, pfxMACKey(password, pfx.MacData.Salt, iterations))
-	h.Write(authSafe)
-	pfx.MacData.Mac.Digest = h.Sum(nil)
-	return asn1.Marshal(pfx)
+	return sealPFX(random, [][]safeBag{bags}, nil, password, protection)
 }
 
 // marshalIITPrivateKey returns key in PKCS#8 as IIT writes it: dstu4145le
@@ -564,7 +857,7 @@ func marshalIITPrivateKey(key *dstu4145.PrivateKey) ([]byte, error) {
 		Version    int
 		Algorithm  pkix.AlgorithmIdentifier
 		PrivateKey []byte
-	}{0, pkix.AlgorithmIdentifier{Algorithm: oidDSTU4145LE, Parameters: asn1.RawValue{FullBytes: params}}, d})
+	}{0, pkix.AlgorithmIdentifier{Algorithm: dstuKeyOID(key.Public().Curve(), true), Parameters: asn1.RawValue{FullBytes: params}}, d})
 }
 
 // KeyFor returns the key of p whose public key cert certifies.

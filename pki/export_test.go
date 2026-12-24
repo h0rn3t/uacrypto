@@ -37,3 +37,7 @@ var AppendPKCS8Keys = appendPKCS8Keys
 // MarshalIITPrivateKey lets tests compare the PKCS#8 that EncodePFX encrypts
 // with what IIT encrypts.
 var MarshalIITPrivateKey = marshalIITPrivateKey
+
+// PFXMAC lets tests seal a PKCS#12 file made by hand; the files of OpenSSL
+// and Java check it.
+var PFXMAC = pfxMAC

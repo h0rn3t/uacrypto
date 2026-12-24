@@ -3,6 +3,7 @@ package pki
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -98,8 +99,8 @@ func newCertID(alg asn1.ObjectIdentifier, serial *big.Int, issuer *x509.Certific
 
 // ParseOCSPResponse parses and verifies a DER OCSP response about the
 // certificate with serial issued by issuer. The response must be successful
-// and carry a status for that certificate, with a DSTU 4145 signature by
-// issuer itself or by a certificate that issuer issued for OCSP signing
+// and carry a status for that certificate, with a signature (DSTU 4145, ECDSA
+// or RSA) by issuer itself or by a certificate that issuer issued for OCSP signing
 // (RFC 6960, 4.2.2.2) and that was valid when the response was produced. The
 // CertID may be hashed with Kupyna or GOST 34.311.
 //
@@ -111,10 +112,26 @@ func ParseOCSPResponse(der []byte, serial *big.Int, issuer *x509.Certificate) (*
 	return resp, err
 }
 
-// parseOCSPResponse is ParseOCSPResponse that also looks the responder up in
-// certs and returns the value of the nonce extension, nil when there is
-// none. A response about other certificates is errNoStatus.
-func parseOCSPResponse(der []byte, serial *big.Int, issuer *x509.Certificate, certs []*x509.Certificate) (*OCSPResponse, []byte, error) {
+// An ocspMessage is a successful OCSP response before its signature is checked.
+type ocspMessage struct {
+	raw   []byte // the DER OCSPResponse
+	der   []byte // the DER BasicOCSPResponse inside raw
+	basic struct {
+		TBS       asn1.RawValue
+		Algorithm pkix.AlgorithmIdentifier
+		Signature asn1.BitString
+		Certs     []asn1.RawValue `asn1:"optional,explicit,tag:0"`
+	}
+	data struct {
+		Version     int `asn1:"optional,explicit,default:0,tag:0"`
+		ResponderID asn1.RawValue
+		ProducedAt  time.Time `asn1:"generalized"`
+		Responses   []singleResponse
+		Extensions  []pkix.Extension `asn1:"optional,explicit,tag:1"`
+	}
+}
+
+func parseOCSPMessage(der []byte) (*ocspMessage, error) {
 	var outer struct {
 		Status asn1.Enumerated
 		Bytes  struct {
@@ -123,35 +140,94 @@ func parseOCSPResponse(der []byte, serial *big.Int, issuer *x509.Certificate, ce
 		} `asn1:"optional,explicit,tag:0"`
 	}
 	if err := unmarshal(der, &outer); err != nil {
-		return nil, nil, fmt.Errorf("pki: OCSPResponse: %w", err)
+		return nil, fmt.Errorf("pki: OCSPResponse: %w", err)
 	}
 	if outer.Status != 0 {
-		return nil, nil, fmt.Errorf("pki: the OCSP responder refused the request: status %d", outer.Status)
+		return nil, fmt.Errorf("pki: the OCSP responder refused the request: status %d", outer.Status)
 	}
 	if !outer.Bytes.Type.Equal(oidOCSPBasic) {
-		return nil, nil, fmt.Errorf("pki: OCSP response type %v is not basic", outer.Bytes.Type)
+		return nil, fmt.Errorf("pki: OCSP response type %v is not basic", outer.Bytes.Type)
 	}
-	var basic struct {
-		TBS       asn1.RawValue
-		Algorithm pkix.AlgorithmIdentifier
-		Signature asn1.BitString
-		Certs     []asn1.RawValue `asn1:"optional,explicit,tag:0"`
+	m := &ocspMessage{raw: der, der: outer.Bytes.Response}
+	if err := unmarshal(m.der, &m.basic); err != nil {
+		return nil, fmt.Errorf("pki: BasicOCSPResponse: %w", err)
 	}
-	if err := unmarshal(outer.Bytes.Response, &basic); err != nil {
-		return nil, nil, fmt.Errorf("pki: BasicOCSPResponse: %w", err)
+	if err := unmarshal(m.basic.TBS.FullBytes, &m.data); err != nil {
+		return nil, fmt.Errorf("pki: OCSP ResponseData: %w", err)
 	}
-	var data struct {
-		Version     int `asn1:"optional,explicit,default:0,tag:0"`
-		ResponderID asn1.RawValue
-		ProducedAt  time.Time `asn1:"generalized"`
-		Responses   []singleResponse
-		Extensions  []pkix.Extension `asn1:"optional,explicit,tag:1"`
-	}
-	if err := unmarshal(basic.TBS.FullBytes, &data); err != nil {
-		return nil, nil, fmt.Errorf("pki: OCSP ResponseData: %w", err)
-	}
+	return m, nil
+}
 
-	match := slices.IndexFunc(data.Responses, func(r singleResponse) bool {
+// nonce returns the value of the nonce extension, nil when there is none.
+func (m *ocspMessage) nonce() []byte {
+	if i := slices.IndexFunc(m.data.Extensions, isOCSPNonce); i >= 0 {
+		return m.data.Extensions[i].Value
+	}
+	return nil
+}
+
+// verify checks the signature of m and returns the responder, which it looks
+// up in m, issuer and certs, and which may answer for issuer.
+func (m *ocspMessage) verify(issuer *x509.Certificate, certs []*x509.Certificate) (*x509.Certificate, error) {
+	pool := []*x509.Certificate{issuer}
+	for _, raw := range m.basic.Certs {
+		c, err := x509.ParseCertificate(raw.FullBytes)
+		if err != nil {
+			return nil, fmt.Errorf("pki: OCSP response certificate: %w", err)
+		}
+		pool = append(pool, c)
+	}
+	pool = append(pool, certs...)
+	responder, err := findResponder(m.data.ResponderID, pool, func(c *x509.Certificate) error {
+		return checkDataSignature(c, m.basic.Algorithm, m.basic.TBS.FullBytes, m.basic.Signature.RightAlign())
+	})
+	if err != nil {
+		return nil, err
+	}
+	return responder, checkResponder(responder, issuer, m.data.ProducedAt)
+}
+
+// response returns r, one of the statuses of m, as an OCSPResponse.
+func (m *ocspMessage) response(r singleResponse, responder *x509.Certificate) (*OCSPResponse, error) {
+	resp := &OCSPResponse{
+		SerialNumber: r.CertID.Serial,
+		ProducedAt:   m.data.ProducedAt,
+		ThisUpdate:   r.ThisUpdate,
+		NextUpdate:   r.NextUpdate,
+		Certificate:  responder,
+		Raw:          m.raw,
+		basic:        m.der,
+		responderID:  m.data.ResponderID.FullBytes,
+	}
+	switch s := r.Status; {
+	case s.Class == asn1.ClassContextSpecific && s.Tag == 0:
+		resp.Status = OCSPGood
+	case s.Class == asn1.ClassContextSpecific && s.Tag == 1:
+		var revoked struct {
+			Time   time.Time       `asn1:"generalized"`
+			Reason asn1.Enumerated `asn1:"optional,explicit,tag:0"`
+		}
+		if _, err := asn1.UnmarshalWithParams(s.FullBytes, &revoked, "tag:1"); err != nil {
+			return nil, fmt.Errorf("pki: OCSP RevokedInfo: %w", err)
+		}
+		resp.Status, resp.RevokedAt, resp.RevocationReason = OCSPRevoked, revoked.Time, int(revoked.Reason)
+	case s.Class == asn1.ClassContextSpecific && s.Tag == 2:
+		resp.Status = OCSPUnknown
+	default:
+		return nil, fmt.Errorf("pki: OCSP certificate status with tag %d", s.Tag)
+	}
+	return resp, nil
+}
+
+// parseOCSPResponse is ParseOCSPResponse that also looks the responder up in
+// certs and returns the value of the nonce extension, nil when there is
+// none. A response about other certificates is errNoStatus.
+func parseOCSPResponse(der []byte, serial *big.Int, issuer *x509.Certificate, certs []*x509.Certificate) (*OCSPResponse, []byte, error) {
+	m, err := parseOCSPMessage(der)
+	if err != nil {
+		return nil, nil, err
+	}
+	match := slices.IndexFunc(m.data.Responses, func(r singleResponse) bool {
 		want, err := newCertID(r.CertID.HashAlgorithm.Algorithm, serial, issuer)
 		// IIT writes an all-zero issuerKeyHash in Kupyna XAdES B-LTA (ЦЗО
 		// example): read it as absent and match by the issuer name alone.
@@ -163,63 +239,15 @@ func parseOCSPResponse(der []byte, serial *big.Int, issuer *x509.Certificate, ce
 	if match < 0 {
 		return nil, nil, fmt.Errorf("%w %x of %s", errNoStatus, serial, issuer.Subject)
 	}
-	r := data.Responses[match]
-
-	pool := []*x509.Certificate{issuer}
-	for _, raw := range basic.Certs {
-		c, err := x509.ParseCertificate(raw.FullBytes)
-		if err != nil {
-			return nil, nil, fmt.Errorf("pki: OCSP response certificate: %w", err)
-		}
-		pool = append(pool, c)
-	}
-	pool = append(pool, certs...)
-	responder, err := findResponder(data.ResponderID, pool, func(c *x509.Certificate) error {
-		key, err := ParsePublicKey(c.RawSubjectPublicKeyInfo)
-		if err != nil {
-			return err
-		}
-		return key.CheckSignature(basic.Algorithm.Algorithm, basic.TBS.FullBytes, basic.Signature.RightAlign())
-	})
+	responder, err := m.verify(issuer, certs)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := checkResponder(responder, issuer, data.ProducedAt); err != nil {
+	resp, err := m.response(m.data.Responses[match], responder)
+	if err != nil {
 		return nil, nil, err
 	}
-
-	resp := &OCSPResponse{
-		SerialNumber: serial,
-		ProducedAt:   data.ProducedAt,
-		ThisUpdate:   r.ThisUpdate,
-		NextUpdate:   r.NextUpdate,
-		Certificate:  responder,
-		Raw:          der,
-		basic:        outer.Bytes.Response,
-		responderID:  data.ResponderID.FullBytes,
-	}
-	switch s := r.Status; {
-	case s.Class == asn1.ClassContextSpecific && s.Tag == 0:
-		resp.Status = OCSPGood
-	case s.Class == asn1.ClassContextSpecific && s.Tag == 1:
-		var revoked struct {
-			Time   time.Time       `asn1:"generalized"`
-			Reason asn1.Enumerated `asn1:"optional,explicit,tag:0"`
-		}
-		if _, err := asn1.UnmarshalWithParams(s.FullBytes, &revoked, "tag:1"); err != nil {
-			return nil, nil, fmt.Errorf("pki: OCSP RevokedInfo: %w", err)
-		}
-		resp.Status, resp.RevokedAt, resp.RevocationReason = OCSPRevoked, revoked.Time, int(revoked.Reason)
-	case s.Class == asn1.ClassContextSpecific && s.Tag == 2:
-		resp.Status = OCSPUnknown
-	default:
-		return nil, nil, fmt.Errorf("pki: OCSP certificate status with tag %d", s.Tag)
-	}
-	var nonce []byte
-	if i := slices.IndexFunc(data.Extensions, isOCSPNonce); i >= 0 {
-		nonce = data.Extensions[i].Value
-	}
-	return resp, nonce, nil
+	return resp, m.nonce(), nil
 }
 
 // findResponder returns the certificate in pool that id names and whose key
@@ -281,62 +309,40 @@ type OCSPClient struct {
 	HTTPClient *http.Client          // nil: a client with a 30-second timeout
 	GOST34311  bool                  // force GOST 34.311 when CertIDHash is unset
 	CertIDHash asn1.ObjectIdentifier // optional override: GOST 34.311 or Kupyna
+
+	// Signer signs every request, for responders that serve authorized
+	// requestors only. Nil sends unsigned requests. A refused signed request
+	// is an error: it is never sent again unsigned.
+	Signer *OCSPRequestSigner
+}
+
+// An OCSPRequestSigner signs OCSP requests (RFC 6960, 4.1.2) in the name of
+// the subject of Certificate.
+type OCSPRequestSigner struct {
+	Certificate *x509.Certificate
+	Key         crypto.Signer // as CMSSigner.Key
+	Profile     SignatureProfile
+
+	// Chain are further certificates to send along with Certificate, for a
+	// responder that builds the path to a root.
+	Chain []*x509.Certificate
+}
+
+// An OCSPQuery names a certificate to CheckBatch.
+type OCSPQuery struct {
+	Certificate *x509.Certificate
+	Issuer      *x509.Certificate
 }
 
 // Check asks about cert, issued by issuer, with a random nonce, and returns
 // the response after ParseOCSPResponse and a check that the responder echoed
 // the nonce, which makes the response fresh. By default CertID uses the hash
-// of the certificate's DSTU 4145 signature, or Kupyna-256 if unknown.
+// of the certificate's signature, or Kupyna-256 if unknown.
 // With no URL, Check connects to
 // the address the certificate names; set URL for a certificate you do not
 // trust to name it.
 func (c *OCSPClient) Check(ctx context.Context, cert, issuer *x509.Certificate) (*OCSPResponse, error) {
-	url := c.URL
-	if url == "" {
-		if len(cert.OCSPServer) == 0 {
-			return nil, fmt.Errorf("pki: certificate %s names no OCSP server", cert.Subject)
-		}
-		url = cert.OCSPServer[0]
-	}
-	alg := c.CertIDHash
-	switch {
-	case len(alg) != 0:
-		if !alg.Equal(oidGOST34311) && !alg.Equal(oidKupyna256) && !alg.Equal(oidKupyna384) && !alg.Equal(oidKupyna512) {
-			return nil, fmt.Errorf("pki: OCSP CertID hash %v: %w", alg, x509.ErrUnsupportedAlgorithm)
-		}
-	case c.GOST34311:
-		alg = oidGOST34311
-	default:
-		sig, _ := CertificateSignatureAlgorithm(cert)
-		alg, _, _ = signatureScheme(sig)
-		if alg == nil {
-			alg = oidKupyna256
-		}
-	}
-	id, err := newCertID(alg, cert.SerialNumber, issuer)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, 16)
-	_, _ = rand.Read(nonce) // never fails since Go 1.24
-	nonceExt, err := asn1.Marshal(nonce)
-	if err != nil {
-		return nil, fmt.Errorf("pki: OCSP nonce: %w", err)
-	}
-
-	type request struct{ CertID certID }
-	type tbsRequest struct {
-		Requests   []request
-		Extensions []pkix.Extension `asn1:"explicit,tag:2"`
-	}
-	req, err := asn1.Marshal(struct{ TBS tbsRequest }{tbsRequest{
-		Requests:   []request{{id}},
-		Extensions: []pkix.Extension{{Id: oidOCSPNonce, Value: nonceExt}},
-	}})
-	if err != nil {
-		return nil, fmt.Errorf("pki: OCSPRequest: %w", err)
-	}
-	body, err := post(ctx, c.HTTPClient, "OCSP responder", url, "application/ocsp-request", req)
+	_, nonce, body, err := c.ask(ctx, []OCSPQuery{{cert, issuer}})
 	if err != nil {
 		return nil, err
 	}
@@ -344,8 +350,217 @@ func (c *OCSPClient) Check(ctx context.Context, cert, issuer *x509.Certificate) 
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.Equal(echoed, nonceExt) {
-		return nil, errors.New("pki: the OCSP response does not carry the request nonce")
+	if !bytes.Equal(echoed, nonce) {
+		return nil, errOCSPNonce
 	}
 	return resp, nil
+}
+
+var errOCSPNonce = errors.New("pki: the OCSP response does not carry the request nonce")
+
+// maxClockSkew is how far the clock of an OCSP responder may be ahead.
+const maxClockSkew = 5 * time.Minute
+
+// CheckBatch asks one responder about several certificates in one request and
+// returns the responses in the order of queries. The checks are those of Check
+// and more: the response must hold exactly the requested certificates, each
+// once, matched by the whole CertID (the hashes of the issuer name and key,
+// and the serial number), in any order; the responder must be authorized for
+// the issuer of every one; and every status must be in force now, its
+// thisUpdate not ahead and its nextUpdate, if any, not passed. When any of
+// this fails there are no statuses at all: a certificate missing from the
+// answer is not good.
+//
+// Without URL, all certificates must name the same OCSP server first. Two
+// queries about one certificate are an error.
+func (c *OCSPClient) CheckBatch(ctx context.Context, queries []OCSPQuery) ([]*OCSPResponse, error) {
+	if len(queries) == 0 {
+		return nil, errors.New("pki: CheckBatch without certificates")
+	}
+	ids, nonce, body, err := c.ask(ctx, queries)
+	if err != nil {
+		return nil, err
+	}
+	m, err := parseOCSPMessage(body)
+	if err != nil {
+		return nil, err
+	}
+	if len(m.data.Responses) != len(ids) {
+		return nil, fmt.Errorf("pki: the OCSP response has %d statuses for %d certificates", len(m.data.Responses), len(ids))
+	}
+	if !bytes.Equal(m.nonce(), nonce) {
+		return nil, errOCSPNonce
+	}
+	now := time.Now()
+	if m.data.ProducedAt.After(now.Add(maxClockSkew)) {
+		return nil, fmt.Errorf("pki: the OCSP response is of the future, %v", m.data.ProducedAt)
+	}
+	out := make([]*OCSPResponse, len(ids))
+	responders := map[*x509.Certificate]*x509.Certificate{} // by issuer
+	for i, id := range ids {
+		found := slices.IndexFunc(m.data.Responses, func(r singleResponse) bool { return r.CertID.equal(id) })
+		if found < 0 {
+			// as there are as many statuses as certificates, this also catches one given twice
+			return nil, fmt.Errorf("%w %x of %s", errNoStatus, id.Serial, queries[i].Issuer.Subject)
+		}
+		r := m.data.Responses[found]
+		if r.ThisUpdate.After(now.Add(maxClockSkew)) || !r.NextUpdate.IsZero() && r.NextUpdate.Before(now) {
+			return nil, fmt.Errorf("pki: the OCSP status of %x is for %v to %v, not for now", id.Serial, r.ThisUpdate, r.NextUpdate)
+		}
+		issuer := queries[i].Issuer
+		if responders[issuer] == nil {
+			if responders[issuer], err = m.verify(issuer, nil); err != nil {
+				return nil, err
+			}
+		}
+		if out[i], err = m.response(r, responders[issuer]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (id certID) equal(other certID) bool {
+	return id.HashAlgorithm.Algorithm.Equal(other.HashAlgorithm.Algorithm) && id.Serial.Cmp(other.Serial) == 0 &&
+		bytes.Equal(id.NameHash, other.NameHash) && bytes.Equal(id.KeyHash, other.KeyHash)
+}
+
+// ask sends one request about queries and returns their CertIDs, the value of
+// the nonce extension it sent and the answer.
+func (c *OCSPClient) ask(ctx context.Context, queries []OCSPQuery) (ids []certID, nonce, answer []byte, err error) {
+	url := c.URL
+	for i, q := range queries {
+		if q.Certificate == nil || q.Issuer == nil {
+			return nil, nil, nil, errors.New("pki: OCSP query without a certificate or its issuer")
+		}
+		if c.URL == "" {
+			if len(q.Certificate.OCSPServer) == 0 {
+				return nil, nil, nil, fmt.Errorf("pki: certificate %s names no OCSP server", q.Certificate.Subject)
+			}
+			if i > 0 && q.Certificate.OCSPServer[0] != url {
+				return nil, nil, nil, fmt.Errorf("pki: certificate %s names another OCSP server than the first one", q.Certificate.Subject)
+			}
+			url = q.Certificate.OCSPServer[0]
+		}
+		alg, err := c.certIDAlgorithm(q.Certificate)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		id, err := newCertID(alg, q.Certificate.SerialNumber, q.Issuer)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if slices.ContainsFunc(ids, id.equal) {
+			return nil, nil, nil, fmt.Errorf("pki: certificate %x of %s is asked about twice", id.Serial, q.Issuer.Subject)
+		}
+		ids = append(ids, id)
+	}
+	random := make([]byte, 16)
+	_, _ = rand.Read(random) // never fails since Go 1.24
+	if nonce, err = asn1.Marshal(random); err != nil {
+		return nil, nil, nil, fmt.Errorf("pki: OCSP nonce: %w", err)
+	}
+	req, err := marshalOCSPRequest(ctx, ids, nonce, c.Signer)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	answer, err = post(ctx, c.HTTPClient, "OCSP responder", url, "application/ocsp-request", req)
+	return ids, nonce, answer, err
+}
+
+// certIDAlgorithm returns the hash of the CertID of cert, as Check describes.
+func (c *OCSPClient) certIDAlgorithm(cert *x509.Certificate) (asn1.ObjectIdentifier, error) {
+	alg := c.CertIDHash
+	switch {
+	case len(alg) != 0:
+		if !alg.Equal(oidGOST34311) && !alg.Equal(oidKupyna256) && !alg.Equal(oidKupyna384) && !alg.Equal(oidKupyna512) {
+			return nil, fmt.Errorf("pki: OCSP CertID hash %v: %w", alg, x509.ErrUnsupportedAlgorithm)
+		}
+		return alg, nil
+	case c.GOST34311:
+		return oidGOST34311, nil
+	}
+	var outer struct {
+		TBS       asn1.RawValue
+		Algorithm pkix.AlgorithmIdentifier
+		Signature asn1.BitString
+	}
+	if unmarshal(cert.Raw, &outer) != nil {
+		return oidKupyna256, nil
+	}
+	if alg, _, err := signatureScheme(outer.Algorithm.Algorithm); err == nil {
+		return alg, nil
+	}
+	if spec, _, err := parseClassicSignature(outer.Algorithm, nil); err == nil {
+		return spec.digest, nil
+	}
+	return oidKupyna256, nil
+}
+
+// marshalOCSPRequest returns the DER OCSPRequest about ids with the nonce
+// extension of value nonce, signed by signer unless it is nil.
+func marshalOCSPRequest(ctx context.Context, ids []certID, nonce []byte, signer *OCSPRequestSigner) ([]byte, error) {
+	type request struct{ CertID certID }
+	tbsRequest := struct {
+		Requestor  asn1.RawValue `asn1:"optional"`
+		Requests   []request
+		Extensions []pkix.Extension `asn1:"explicit,tag:2"`
+	}{Extensions: []pkix.Extension{{Id: oidOCSPNonce, Value: nonce}}}
+	for _, id := range ids {
+		tbsRequest.Requests = append(tbsRequest.Requests, request{id})
+	}
+	type signature struct {
+		Algorithm asn1.RawValue
+		Signature asn1.BitString
+		Certs     []asn1.RawValue `asn1:"explicit,tag:0"`
+	}
+	message := struct {
+		TBS       asn1.RawValue
+		Signature asn1.RawValue `asn1:"optional"`
+	}{}
+	var key *signingKey
+	if signer != nil {
+		if signer.Certificate == nil {
+			return nil, errors.New("pki: OCSP request signer without a certificate")
+		}
+		var err error
+		if key, err = newSigningKey(signer.Key, signer.Profile, signer.Certificate.RawSubjectPublicKeyInfo, "OCSP requestor"); err != nil {
+			return nil, err
+		}
+		// requestorName [1] EXPLICIT GeneralName, a directoryName: a signed request must have one
+		name, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: signer.Certificate.RawSubject})
+		if err != nil {
+			return nil, fmt.Errorf("pki: OCSP requestor name: %w", err)
+		}
+		tbsRequest.Requestor = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: name}
+	}
+	tbs, err := asn1.Marshal(tbsRequest)
+	if err != nil {
+		return nil, fmt.Errorf("pki: OCSPRequest: %w", err)
+	}
+	message.TBS = asn1.RawValue{FullBytes: tbs}
+	if key != nil {
+		alg, err := key.algorithmDER()
+		if err != nil {
+			return nil, err
+		}
+		sig, err := key.signData(ctx, rand.Reader, tbs)
+		if err != nil {
+			return nil, err
+		}
+		s := signature{Algorithm: asn1.RawValue{FullBytes: alg}, Signature: sig}
+		for _, cert := range append([]*x509.Certificate{signer.Certificate}, signer.Chain...) {
+			s.Certs = append(s.Certs, asn1.RawValue{FullBytes: cert.Raw})
+		}
+		der, err := asn1.Marshal(s)
+		if err != nil {
+			return nil, fmt.Errorf("pki: OCSP request signature: %w", err)
+		}
+		message.Signature = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: der}
+	}
+	der, err := asn1.Marshal(message)
+	if err != nil {
+		return nil, fmt.Errorf("pki: OCSPRequest: %w", err)
+	}
+	return der, nil
 }

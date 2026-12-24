@@ -6,6 +6,12 @@
 #   make cryptonite — генератор ДСТУ 4145 cryptonite (C-компілятор; вихідний код завантажується за фіксованим комітом)
 #   make uapki    — звірка з uapkic, бібліотекою примітивів UAPKI (cmake і C-компілятор; код за фіксованим комітом)
 #   make uapki-cms — конверти CMS з Купиною й Калиною в обидва боки з повною UAPKI (cmake, C і C++, libcurl)
+#   make cryptonite-params — таблиці замін, криві ГОСТ 34.10 і ДСТУ 4145 в ОНБ: еталонні таблиці testdata з cryptonite
+#   make cryptonite-cms — CMS з ДСТУ 4145 в ОНБ і ГОСТ 34.311 в обидва боки з модулем pkix cryptonite (потрібна iconv)
+#   make uapki-sign — підписи CMS (ДСТУ в ПБ та ОНБ, ECDSA, RSA) і PKCS#12 в обидва боки з повною UAPKI
+#   make openssl  — підписи CMS (ECDSA, RSA, RSA-PSS), PKCS#8 і PKCS#12 в обидва боки з OpenSSL (OPENSSL змінює програму)
+#   make java     — PKCS#12 і JKS в обидва боки з keytool (KEYTOOL змінює програму)
+#   make hsm      — модуль hsm із SoftHSM у контейнері (потрібен docker)
 #   make clean    — прибрати згенероване
 
 TSA_URL    ?= http://ca.diia.gov.ua/services/tsp/
@@ -28,8 +34,11 @@ UAPKI_DATA   := $(UAPKI_LIB)/test/data
 CC         ?= cc
 CMAKE      ?= cmake
 BUN        ?= bun
+OPENSSL    ?= $(shell command -v openssl)
+KEYTOOL    ?= $(if $(JAVA_HOME),$(JAVA_HOME)/bin/keytool,$(shell command -v keytool))
+CRYPTONITE_CMS_DIRS := cryptonite/c pthread/c asn1/c pkix/c/api pkix/c/crypto pkix/c/engine pkix/c/struct storage/c
 
-.PHONY: all cms envelope tsa czo iit cryptonite uapki uapki-kalyna uapki-cms clean
+.PHONY: all cms envelope tsa czo iit cryptonite cryptonite-params cryptonite-cms uapki-sign openssl java hsm uapki uapki-kalyna uapki-cms clean
 SIGS := $(addprefix $(OUT)/,rust_sigs.txt cryptodstu_sigs.txt jkurwa_sigs.txt li0ard_sigs.txt)
 all: $(OUT)/cases.txt $(SIGS) cms envelope
 	cat $(SIGS) > $(OUT)/foreign_sigs.txt
@@ -119,6 +128,28 @@ cryptonite: $(CRYPTONITE_SRC) cryptonite/prng.c
 	cmp $(OUT)/cryptonite_prng.txt ../dstu4145/testdata/cryptonite_prng.txt
 	go test -count=1 -run TestPRNGCryptonite ../dstu4145
 
+# Відповіді cryptonite для її іменованих параметрів, на яких тестуються NamedSbox, NamedCurve і NamedCurveONB;
+# генератор випадкових чисел підставний (cryptonite/params.c), тож таблиці відтворювані байт у байт
+cryptonite-params: $(CRYPTONITE_SRC) cryptonite/params.c
+	$(CC) -w -DCRYPTONITE_EXPORT= -I$(CRYPTONITE_SRC) -I$(CRYPTONITE_SRC)/../../pthread/c -o $(OUT)/cryptonite_params cryptonite/params.c \
+		$(filter-out $(addprefix $(CRYPTONITE_SRC)/,prng.c dstu4145_prng_internal.c rsa.c dsa.c des.c aes.c),$(wildcard $(CRYPTONITE_SRC)/*.c)) \
+		$(CRYPTONITE_SRC)/../../pthread/c/pthread_impl.c
+	$(OUT)/cryptonite_params sbox | cmp - ../dstu9311/testdata/cryptonite_sbox.txt
+	$(OUT)/cryptonite_params gost3410 | cmp - ../gost3410/testdata/cryptonite_params.txt
+	$(OUT)/cryptonite_params onb | cmp - ../dstu4145/testdata/cryptonite_onb.txt
+	go test -count=1 -run Cryptonite ../dstu9311 ../gost3410 ../dstu4145
+
+# UAPKI підписує ключами в ОНБ, але OID підпису з ГОСТ 34.311 в ОНБ (1.2.804.2.1.1.1.1.3.1.2) не знає; cryptonite знає
+$(OUT)/cryptonite_cms: $(CRYPTONITE_SRC) cryptonite/cms.c
+	$(CC) -w -O1 -DCRYPTONITE_EXPORT= -DCRYPTONITE_PKIX_EXPORT= $(foreach d,$(CRYPTONITE_CMS_DIRS),-I$(CRYPTONITE_SRC)/../../$(d)) -o $@ cryptonite/cms.c \
+		$(wildcard $(CRYPTONITE_SRC)/*.c $(foreach d,$(filter-out cryptonite/c pthread/c storage/c,$(CRYPTONITE_CMS_DIRS)),$(CRYPTONITE_SRC)/../../$(d)/*.c)) \
+		$(CRYPTONITE_SRC)/../../pthread/c/pthread_impl.c $(if $(filter Darwin,$(shell uname)),-liconv)
+
+cryptonite-cms: $(OUT)/cryptonite_cms
+	go run . cryptonite-gen $(OUT)/cryptonite_cms_go.txt
+	$(OUT)/cryptonite_cms $(OUT)/cryptonite_cms_go.txt $(OUT)/cryptonite_cms.txt
+	go run . cryptonite-check $(OUT)/cryptonite_cms.txt
+
 $(UAPKIC_SRC):
 	mkdir -p $(OUT)
 	curl -fsSL -o $(OUT)/uapki.tar.gz.tmp $(UAPKI_URL)
@@ -160,6 +191,22 @@ uapki-cms: $(UAPKI_BUILD)/built uapki/cms.c main.go uapki_envelope.go $(wildcard
 	cd $(OUT)/uapki-cms-run && $(abspath $(OUT))/uapki_cms $(abspath $(UAPKI_BUILD))/cm-pkcs12/ \
 		$(abspath $(OUT))/uapki_env_go.txt $(abspath $(OUT))/uapki_env.txt
 	go run . uapki-env-check $(UAPKI_DATA)/test-diia.p12 $(UAPKI_DATA)/certs/diia-test-kep-7775604.cer $(OUT)/uapki_env.txt
+
+uapki-sign: $(UAPKI_BUILD)/built uapki/json.c
+	$(CC) -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -I$(UAPKI_LIB)/uapki/include -o $(OUT)/uapki_json uapki/json.c \
+		-L$(UAPKI_BUILD)/uapki -luapki $(foreach d,uapki uapkic uapkif,-Wl,-rpath,$(abspath $(UAPKI_BUILD))/$(d))
+	go run . uapki-sign $(abspath $(OUT))/uapki_json $(abspath $(UAPKI_BUILD))/cm-pkcs12/
+
+openssl:
+	go run . openssl $(OPENSSL)
+
+java:
+	go run . java $(KEYTOOL)
+
+# Тести модуля hsm із SoftHSM у контейнері: у систему нічого не ставиться
+hsm:
+	docker build -t uacrypto-hsm-test ../hsm
+	docker run --rm -v "$(abspath ..)":/src:ro -v "$(shell go env GOMODCACHE)":/go/pkg/mod:ro uacrypto-hsm-test
 
 clean:
 	rm -rf $(OUT) rust/target jkurwa/node_modules li0ard/node_modules

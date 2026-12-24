@@ -9,7 +9,11 @@ follow the certified cryptonite library of PrivatBank IT
 (`src/storage/c/file/pkcs5.c`, `pkcs8.c`, `pkcs12_utils_internal.c`), and
 `kalyna/testdata/dstu7624.json`, the vectors of `dstu9311/modes_test.go` and
 `pki/testdata/iit-123456.pfx` (`src/storageUtest/resources/pkcs12_by_iit(123456).pfx`) come from
-its tests (`src/cryptoniteAtest`, `src/cryptoniteUtest`, `src/storageUtest`), under this license:
+its tests (`src/cryptoniteAtest`, `src/cryptoniteUtest`, `src/storageUtest`). The curves of `gost3410/named.go`
+and `dstu4145/onb.go` are its parameter sets (`gost3410_params_internal.c`, `dstu4145_params_internal.c`), and
+`dstu9311/testdata/cryptonite_sbox.txt`, `gost3410/testdata/cryptonite_params.txt`,
+`dstu4145/testdata/cryptonite_onb.txt` and `pki/testdata/cryptonite-onb-cms.txt` are its output. All of it is under
+this license:
 
 ```text
 Copyright 2016 PrivatBank IT <acsk@privatbank.ua>

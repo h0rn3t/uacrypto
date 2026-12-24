@@ -2,6 +2,8 @@ package pki
 
 import (
 	"bytes"
+	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -47,7 +49,8 @@ var (
 var policyQualified = []uint64{1, 2, 804, 2, 1, 1, 1, 2, 2}
 
 // MarshalPublicKey returns the DER SubjectPublicKeyInfo of k in the form of
-// the keys of a Ukrainian CA: the algorithm dstu4145le, DSTU4145Params with
+// the keys of a Ukrainian CA: the algorithm dstu4145le (its own OID for a
+// curve over an optimal normal basis), DSTU4145Params with
 // the OID of the curve and, unless it is ДКЕ №1, the DKE, and the
 // compressed point little-endian in an OCTET STRING.
 func MarshalPublicKey(k *PublicKey) ([]byte, error) {
@@ -76,25 +79,31 @@ func MarshalPublicKey(k *PublicKey) ([]byte, error) {
 		Algorithm pkix.AlgorithmIdentifier
 		PublicKey asn1.BitString
 	}{
-		pkix.AlgorithmIdentifier{Algorithm: oidDSTU4145LE, Parameters: asn1.RawValue{FullBytes: rawParams}},
+		pkix.AlgorithmIdentifier{Algorithm: dstuKeyOID(k.Key.Curve(), true), Parameters: asn1.RawValue{FullBytes: rawParams}},
 		asn1.BitString{Bytes: bits, BitLength: 8 * len(bits)},
 	})
 }
 
 // curveOID returns the OID of the named curve c.
 func curveOID(c *dstu4145.Curve) (asn1.ObjectIdentifier, error) {
-	for n := range 10 {
-		if named, err := dstu4145.NamedCurve(n); err == nil && named == c {
-			return append(slices.Clone(oidNamedCurves), n), nil
+	arc, named := oidNamedCurves, dstu4145.NamedCurve
+	if c.IsONB() {
+		arc, named = oidNamedCurvesONB, dstu4145.NamedCurveONB
+	}
+	for n := 0; ; n++ {
+		curve, err := named(n)
+		if err != nil {
+			break
+		}
+		if curve == c {
+			return append(slices.Clone(arc), n), nil
 		}
 	}
 	return nil, errors.New("pki: the key is not on a named curve")
 }
 
 // belongsTo reports whether key is the private key of k.
-func (k *PublicKey) belongsTo(key *dstu4145.PrivateKey) bool {
-	return k.Key.Curve() == key.Public().Curve() && bytes.Equal(k.Key.Bytes(), key.Public().Bytes())
-}
+func (k *PublicKey) belongsTo(key *dstu4145.PrivateKey) bool { return samePublicKey(k, key.Public()) }
 
 // CreateCertificate issues a certificate as crypto/x509.CreateCertificate
 // does, signed by key with DSTU 4145 and GOST 34.311 (dstu4145le), hashed
@@ -116,41 +125,50 @@ func (k *PublicKey) belongsTo(key *dstu4145.PrivateKey) bool {
 //
 // ExtraExtensions replace the extensions built from the other fields, as in
 // crypto/x509.
+//
+// IssueCertificate takes other keys and signature algorithms.
 func CreateCertificate(random io.Reader, template, parent *x509.Certificate, pub []byte, key *dstu4145.PrivateKey) ([]byte, error) {
-	subjectKey, err := ParsePublicKey(pub)
-	if err != nil {
+	if _, err := ParsePublicKey(pub); err != nil {
+		return nil, err
+	}
+	return IssueCertificate(context.Background(), random, template, parent, pub, NewDSTUSigner(key), DSTU4145GOST34311)
+}
+
+// IssueCertificate is CreateCertificate signed by any key with profile: a
+// DSTU 4145, ECDSA or RSA key in memory or of a provider. The subject key pub,
+// a DER SubjectPublicKeyInfo, is of any of the three as well, whatever the
+// key of the issuer; for ECDSA and RSA crypto/x509.MarshalPKIXPublicKey
+// makes it. ctx reaches a ContextSigner.
+//
+// The defaults follow profile. Under DSTU 4145 they are those of
+// CreateCertificate, with SubjectKeyId hashed with Kupyna-256 when profile
+// hashes with Kupyna, as Ukrainian CAs do. Under ECDSA and RSA no policy is
+// added, and SubjectKeyId is the first 20 bytes of the SHA-256 hash
+// (RFC 7093, method 1).
+func IssueCertificate(ctx context.Context, random io.Reader, template, parent *x509.Certificate, pub []byte, signer crypto.Signer, profile SignatureProfile) ([]byte, error) {
+	if _, err := parseSignatureKey(pub); err != nil {
 		return nil, err
 	}
 	selfSigned := parent == template
-	issuerKey := subjectKey
+	issuerSPKI := pub
 	if !selfSigned {
-		if issuerKey, err = ParsePublicKey(parent.RawSubjectPublicKeyInfo); err != nil {
-			return nil, err
-		}
+		issuerSPKI = parent.RawSubjectPublicKeyInfo
 	}
-	if !issuerKey.belongsTo(key) {
-		return nil, errors.New("pki: the private key does not belong to the issuer")
+	key, err := newSigningKey(signer, profile, issuerSPKI, "issuer")
+	if err != nil {
+		return nil, err
 	}
 
 	tmpl := *template
 	if tmpl.SubjectKeyId == nil {
-		var spki struct {
-			Algorithm pkix.AlgorithmIdentifier
-			PublicKey asn1.BitString
-		}
-		if err := unmarshal(pub, &spki); err != nil {
-			return nil, fmt.Errorf("pki: SubjectPublicKeyInfo: %w", err)
-		}
-		ski, err := hashOf(oidGOST34311, spki.PublicKey.Bytes)
-		if err != nil {
+		if tmpl.SubjectKeyId, err = subjectKeyID(pub, key.spec); err != nil {
 			return nil, err
 		}
-		tmpl.SubjectKeyId = ski.Value
 	}
 	if selfSigned && tmpl.AuthorityKeyId == nil {
 		tmpl.AuthorityKeyId = tmpl.SubjectKeyId
 	}
-	if tmpl.Policies == nil && tmpl.PolicyIdentifiers == nil {
+	if key.spec.family == familyDSTU && tmpl.Policies == nil && tmpl.PolicyIdentifiers == nil {
 		policy, err := x509.OIDFromInts(policyQualified)
 		if err != nil {
 			return nil, fmt.Errorf("pki: certificate policy: %w", err)
@@ -168,29 +186,59 @@ func CreateCertificate(random io.Reader, template, parent *x509.Certificate, pub
 
 	// crypto/x509 builds the TBSCertificate for a stand-in ECDSA key; the key
 	// and the signature algorithm are then replaced and the TBSCertificate
-	// signed with DSTU 4145
+	// signed with key
 	standIn, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
 	tmpl.SignatureAlgorithm = x509.ECDSAWithSHA256
-	issuer := parent
-	if selfSigned {
-		issuer = &tmpl
+	tmpl.PublicKey = nil // crypto/x509 would compare the key of the issuer with the stand-in
+	issuer := &tmpl
+	if !selfSigned {
+		withoutKey := *parent
+		withoutKey.PublicKey = nil
+		issuer = &withoutKey
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &tmpl, issuer, standIn.Public(), standIn)
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
 	// TBSCertificate: version, serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo, …
-	return resignDSTU(random, der, 2, map[int][]byte{6: pub}, key, issuerKey.DKE)
+	return resign(ctx, random, der, 2, map[int][]byte{6: pub}, key)
 }
 
-// resignDSTU signs again with DSTU 4145 der, a certificate or CRL that
-// crypto/x509 signed for a stand-in key: the signature algorithm, field alg
-// of the TBS, becomes dstu4145le, the fields of with replace theirs, and key
-// signs the GOST 34.311 hash of the TBS under dke.
-func resignDSTU(random io.Reader, der []byte, alg int, with map[int][]byte, key *dstu4145.PrivateKey, dke dstu9311.Sbox) ([]byte, error) {
+// subjectKeyID returns the default subjectKeyIdentifier of the key pub in a
+// certificate signed under issuer, as IssueCertificate describes.
+func subjectKeyID(pub []byte, issuer profileSpec) ([]byte, error) {
+	var spki struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}
+	if err := unmarshal(pub, &spki); err != nil {
+		return nil, fmt.Errorf("pki: SubjectPublicKeyInfo: %w", err)
+	}
+	alg := oidGOST34311
+	switch {
+	case issuer.family != familyDSTU:
+		alg = oidSHA256
+	case !issuer.digest.Equal(oidGOST34311):
+		alg = oidKupyna256
+	}
+	id, err := hashOf(alg, spki.PublicKey.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	if issuer.family != familyDSTU {
+		return id.Value[:20], nil
+	}
+	return id.Value, nil
+}
+
+// resign signs again with key der, a certificate or CRL that crypto/x509
+// signed for a stand-in key: the signature algorithm, field alg of the TBS,
+// becomes that of key, unless alg is negative, and the fields of with replace
+// theirs.
+func resign(ctx context.Context, random io.Reader, der []byte, alg int, with map[int][]byte, key *signingKey) ([]byte, error) {
 	var signed struct {
 		TBS       asn1.RawValue
 		Algorithm asn1.RawValue
@@ -199,20 +247,22 @@ func resignDSTU(random io.Reader, der []byte, alg int, with map[int][]byte, key 
 	if err := unmarshal(der, &signed); err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	signatureAlg, err := asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: oidDSTU4145LE})
+	signatureAlg, err := key.algorithmDER()
 	if err != nil {
-		return nil, fmt.Errorf("pki: signature algorithm: %w", err)
+		return nil, err
 	}
 	fields := maps.Clone(with)
 	if fields == nil {
 		fields = map[int][]byte{}
 	}
-	fields[alg] = signatureAlg
+	if alg >= 0 {
+		fields[alg] = signatureAlg
+	}
 	tbs, err := replaceFields(signed.TBS.Bytes, fields)
 	if err != nil {
 		return nil, fmt.Errorf("pki: TBS: %w", err)
 	}
-	signature, err := signDSTU(random, key, dke, tbs)
+	signature, err := key.signData(ctx, random, tbs)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +270,7 @@ func resignDSTU(random io.Reader, der []byte, alg int, with map[int][]byte, key 
 		TBS       asn1.RawValue
 		Algorithm asn1.RawValue
 		Signature asn1.BitString
-	}{asn1.RawValue{FullBytes: tbs}, asn1.RawValue{FullBytes: signatureAlg}, asn1.BitString{Bytes: signature, BitLength: 8 * len(signature)}})
+	}{asn1.RawValue{FullBytes: tbs}, asn1.RawValue{FullBytes: signatureAlg}, signature})
 }
 
 // replaceFields returns the SEQUENCE of the DER values in body with the
@@ -239,22 +289,6 @@ func replaceFields(body []byte, with map[int][]byte) ([]byte, error) {
 		fields = append(fields, field.FullBytes...)
 	}
 	return asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: fields})
-}
-
-// signDSTU signs the GOST 34.311 hash of data under dke with key and returns
-// the signature as certificates, requests and OCSP responses carry it: r||s
-// little-endian in a DER OCTET STRING.
-func signDSTU(random io.Reader, key *dstu4145.PrivateKey, dke dstu9311.Sbox, data []byte) ([]byte, error) {
-	h, err := newHash(oidGOST34311, dke)
-	if err != nil {
-		return nil, err
-	}
-	h.Write(data)
-	r, s, err := dstu4145.Sign(random, key, h.Sum(nil))
-	if err != nil {
-		return nil, fmt.Errorf("pki: %w", err)
-	}
-	return asn1.Marshal(dstu4145.MarshalSignature(key.Public().Curve(), r, s))
 }
 
 // MarshalPKCS8PrivateKey returns key in PKCS#8 as Bouncy Castle writes a
@@ -287,7 +321,7 @@ func MarshalPKCS8PrivateKey(key *dstu4145.PrivateKey) ([]byte, error) {
 		Version    int
 		Algorithm  pkix.AlgorithmIdentifier
 		PrivateKey []byte
-	}{0, pkix.AlgorithmIdentifier{Algorithm: oidDSTU4145BE, Parameters: asn1.RawValue{FullBytes: curve}}, ecKey})
+	}{0, pkix.AlgorithmIdentifier{Algorithm: dstuKeyOID(key.Public().Curve(), false), Parameters: asn1.RawValue{FullBytes: curve}}, ecKey})
 }
 
 type ecPrivateKey struct {
@@ -315,8 +349,8 @@ func ParsePKCS8PrivateKey(der []byte) (*dstu4145.PrivateKey, error) {
 		return nil, fmt.Errorf("pki: PKCS#8: %w", err)
 	}
 	alg := pkcs8.Algorithm.Algorithm
-	littleEndian := alg.Equal(oidDSTU4145LE)
-	if !littleEndian && !alg.Equal(oidDSTU4145BE) {
+	littleEndian, onb, ok := dstuKeyAlgorithm(alg)
+	if !ok {
 		return nil, fmt.Errorf("pki: private key algorithm %v: %w", alg, x509.ErrUnsupportedAlgorithm)
 	}
 	curveDER := pkcs8.Algorithm.Parameters.FullBytes
@@ -330,7 +364,7 @@ func ParsePKCS8PrivateKey(der []byte) (*dstu4145.PrivateKey, error) {
 		}
 		curveDER = params.Curve.FullBytes
 	}
-	curve, err := parseCurve(curveDER, littleEndian)
+	curve, err := parseCurve(curveDER, littleEndian, onb)
 	if err != nil {
 		return nil, err
 	}

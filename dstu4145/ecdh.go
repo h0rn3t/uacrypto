@@ -47,7 +47,7 @@ func (k *PrivateKey) ecdh(remote *PublicKey, withCofactor bool) (secret []byte, 
 		}
 		z := c.scalarMult(remote.q, &d)
 		clear(d[:])
-		secret = z.x.bytes((c.f.m + 7) / 8)
+		secret = c.encode(z.x).bytes((c.f.m + 7) / 8)
 	})
 	return secret, nil
 }

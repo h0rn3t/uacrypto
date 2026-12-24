@@ -2,18 +2,19 @@ package pki
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math/big"
 	"slices"
 	"time"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
-	"github.com/h0rn3t/uacrypto/dstu9311"
 )
 
 var (
@@ -114,7 +115,8 @@ func (sd *signedData) marshal() ([]byte, error) {
 
 // VerifySignedData verifies a CMS SignedData (RFC 5652) whose signers use
 // DSTU 4145, as IIT-compatible software, Ukrainian TSAs and Bouncy Castle
-// write it. It reads DER and the BER the IIT library reads, so that the two
+// write it, or one of the ECDSA and RSA profiles of SignatureProfile, each
+// signer under the algorithm it names and the key of its certificate. It reads DER and the BER the IIT library reads, so that the two
 // accept the same signatures: indefinite and non-minimal lengths down to the
 // seventh level of nesting (ContentInfo is the first), DER below, and the
 // content in one OCTET STRING, not in chunks; other BER is ErrMalformed.
@@ -313,17 +315,37 @@ func certificateMatcher(id asn1.RawValue) (func(*x509.Certificate) bool, error) 
 // verifySignerInfo checks the signed attributes and signature with cert.
 func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content, contentDigest []byte, cert *x509.Certificate) (Signer, error) {
 	signer := Signer{Certificate: cert}
-	key, err := ParsePublicKey(cert.RawSubjectPublicKeyInfo)
+	key, err := parseSignatureKey(cert.RawSubjectPublicKeyInfo)
 	if err != nil {
 		return signer, err
 	}
-	_, littleEndian, err := signatureScheme(si.SignatureAlgorithm.Algorithm)
-	if err != nil {
-		return signer, err
-	}
-	h, err := newHash(si.DigestAlgorithm.Algorithm, key.DKE)
-	if err != nil {
-		return signer, err
+	var h hash.Hash
+	var verify func(digest []byte) error
+	if dstu, ok := key.(*PublicKey); ok {
+		_, littleEndian, err := dstu.signatureScheme(si.SignatureAlgorithm.Algorithm)
+		if err != nil {
+			return signer, err
+		}
+		if h, err = newHash(si.DigestAlgorithm.Algorithm, dstu.DKE); err != nil {
+			return signer, err
+		}
+		verify = func(digest []byte) error {
+			// IIT writes r||s itself; the Bouncy Castle JCA wraps it in a DER OCTET STRING
+			var inner []byte
+			if unmarshal(si.Signature, &inner) == nil && dstu.verify(digest, inner, littleEndian) == nil {
+				return nil
+			}
+			return dstu.verify(digest, si.Signature, littleEndian)
+		}
+	} else {
+		spec, saltLength, err := parseClassicSignature(si.SignatureAlgorithm, &si.DigestAlgorithm)
+		if err != nil {
+			return signer, err
+		}
+		if h, err = newDigest(spec.digest, keyDKE(key)); err != nil {
+			return signer, err
+		}
+		verify = func(digest []byte) error { return verifyClassic(key, spec, saltLength, digest, si.Signature) }
 	}
 	if contentDigest == nil {
 		h.Write(content)
@@ -341,16 +363,7 @@ func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content,
 		h.Write(signed)
 		digest = h.Sum(nil)
 	}
-
-	// IIT writes r||s itself; the Bouncy Castle JCA wraps it in a DER OCTET STRING
-	var inner []byte
-	if unmarshal(si.Signature, &inner) != nil || key.verify(digest, inner, littleEndian) != nil {
-		if err := key.verify(digest, si.Signature, littleEndian); err != nil {
-			return signer, err
-		}
-	}
-
-	return signer, nil
+	return signer, verify(digest)
 }
 
 func (signer *Signer) verifyUnsigned(signature []byte, attrs []attribute, long longTermData, pool []*x509.Certificate) error {
@@ -548,118 +561,28 @@ func SignData(random io.Reader, content []byte, key *dstu4145.PrivateKey, cert *
 // signContent is SignData for any content type, before marshalling; without
 // signingTime the signed attributes leave it out, as PAdES requires.
 func signContent(random io.Reader, contentType asn1.ObjectIdentifier, content []byte, key *dstu4145.PrivateKey, cert *x509.Certificate, opts SignOptions, signingTime bool) (*signedData, error) {
-	pub, err := ParsePublicKey(cert.RawSubjectPublicKeyInfo)
-	if err != nil {
-		return nil, err
-	}
-	if !pub.belongsTo(key) {
-		return nil, errors.New("pki: the private key does not belong to the certificate")
-	}
-	digestAlg, signatureAlg := oidKupyna256, oidDSTU4145Kupyna256
+	profile := DSTU4145Kupyna256
 	if opts.GOST34311 {
-		digestAlg, signatureAlg = oidGOST34311, oidDSTU4145LE
+		profile = DSTU4145GOST34311
 	}
-	digest := func(data []byte, dke dstu9311.Sbox) ([]byte, error) {
-		h, err := newHash(digestAlg, dke)
-		if err != nil {
-			return nil, err
-		}
-		h.Write(data)
-		return h.Sum(nil), nil
-	}
-
-	contentDigest, err := digest(content, pub.DKE)
+	signer, err := newCMSKey(CMSSigner{Certificate: cert, Key: NewDSTUSigner(key), Profile: profile})
 	if err != nil {
 		return nil, err
 	}
-	// Ukrainian tools hash the certificate with ДКЕ №1 whatever the key's DKE
-	certHash, err := digest(cert.Raw, dstu9311.DKE1())
+	digest, err := signer.digest(content)
 	if err != nil {
 		return nil, err
 	}
-	type essCertIDv2 struct {
-		Hash         pkix.AlgorithmIdentifier
-		CertHash     []byte
-		IssuerSerial issuerSerial
+	var at time.Time
+	if signingTime {
+		at = time.Now()
 	}
-	signingCert := struct{ Certs []essCertIDv2 }{[]essCertIDv2{{
-		Hash:         pkix.AlgorithmIdentifier{Algorithm: digestAlg},
-		CertHash:     certHash,
-		IssuerSerial: newIssuerSerial(cert),
-	}}}
-
-	var attrs []attribute
-	for _, a := range []struct {
-		oid   asn1.ObjectIdentifier
-		value any
-	}{
-		{oidContentType, contentType},
-		{oidSigningTime, time.Now().UTC().Truncate(time.Second)},
-		{oidMessageDigest, contentDigest},
-		{oidSigningCertV2, signingCert},
-	} {
-		if a.oid.Equal(oidSigningTime) && !signingTime {
-			continue
-		}
-		v, err := asn1.Marshal(a.value)
-		if err != nil {
-			return nil, fmt.Errorf("pki: signed attribute %v: %w", a.oid, err)
-		}
-		attrs = append(attrs, attribute{Type: a.oid, Values: asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSet, IsCompound: true, Bytes: v}})
-	}
-	signedAttrs, err := asn1.MarshalWithParams(attrs, "set")
-	if err != nil {
-		return nil, fmt.Errorf("pki: signed attributes: %w", err)
-	}
-
-	attrsDigest, err := digest(signedAttrs, pub.DKE)
+	si, err := signer.signerInfo(context.Background(), random, contentType, digest, at)
 	if err != nil {
 		return nil, err
 	}
-	r, sv, err := dstu4145.Sign(random, key, attrsDigest)
-	if err != nil {
-		return nil, fmt.Errorf("pki: %w", err)
+	if opts.Detached {
+		content = nil
 	}
-	sid, err := asn1.Marshal(struct {
-		Issuer asn1.RawValue
-		Serial *big.Int
-	}{asn1.RawValue{FullBytes: cert.RawIssuer}, cert.SerialNumber})
-	if err != nil {
-		return nil, fmt.Errorf("pki: certificate identifier: %w", err)
-	}
-
-	encap := struct {
-		Type    asn1.ObjectIdentifier
-		Content []byte `asn1:"optional,explicit,tag:0"`
-	}{Type: contentType}
-	if !opts.Detached {
-		encap.Content = content
-	}
-	rawEncap, err := asn1.Marshal(encap)
-	if err != nil {
-		return nil, fmt.Errorf("pki: EncapsulatedContentInfo: %w", err)
-	}
-	rawDigestAlgs, err := asn1.MarshalWithParams([]pkix.AlgorithmIdentifier{{Algorithm: digestAlg}}, "set")
-	if err != nil {
-		return nil, fmt.Errorf("pki: digest algorithms: %w", err)
-	}
-	version := 1
-	if !contentType.Equal(oidData) {
-		version = 3 // RFC 5652, 5.1
-	}
-	sd := signedData{
-		Version:          version,
-		DigestAlgorithms: asn1.RawValue{FullBytes: rawDigestAlgs},
-		Encap:            asn1.RawValue{FullBytes: rawEncap},
-		Certificates:     asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: cert.Raw},
-		SignerInfos: []signerInfo{{
-			Version:            1,
-			SID:                asn1.RawValue{FullBytes: sid},
-			DigestAlgorithm:    pkix.AlgorithmIdentifier{Algorithm: digestAlg},
-			SignedAttrs:        asn1.RawValue{FullBytes: append([]byte{0xa0}, signedAttrs[1:]...)}, // [0] IMPLICIT SET
-			SignatureAlgorithm: pkix.AlgorithmIdentifier{Algorithm: signatureAlg},
-			Signature:          dstu4145.MarshalSignature(key.Public().Curve(), r, sv),
-		}},
-	}
-	return &sd, nil
+	return newSignedData(contentType, content, []signerInfo{si}, []*x509.Certificate{cert}, nil)
 }

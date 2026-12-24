@@ -1,6 +1,7 @@
 package pki
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -79,7 +80,7 @@ func ParseCertificateRequest(der []byte) (*CertificateRequest, error) {
 		Signature:                csr.Signature.RightAlign(),
 	}
 	cr.Subject.FillFromRDNSequence(&subject)
-	if cr.PublicKeyAlgorithm.Equal(oidDSTU4145LE) || cr.PublicKeyAlgorithm.Equal(oidDSTU4145BE) {
+	if _, _, ok := dstuKeyAlgorithm(cr.PublicKeyAlgorithm); ok {
 		if cr.PublicKey, err = ParsePublicKey(cr.RawSubjectPublicKeyInfo); err != nil {
 			return nil, err
 		}
@@ -107,10 +108,10 @@ func (cr *CertificateRequest) CheckSignature() error {
 // MarshalPublicKey. A key of another algorithm wraps
 // x509.ErrUnsupportedAlgorithm.
 func (cr *CertificateRequest) CertificatePublicKey() ([]byte, error) {
-	switch {
-	case cr.PublicKey == nil:
+	if cr.PublicKey == nil {
 		return nil, fmt.Errorf("pki: public key algorithm %v: %w", cr.PublicKeyAlgorithm, x509.ErrUnsupportedAlgorithm)
-	case cr.PublicKeyAlgorithm.Equal(oidDSTU4145LE):
+	}
+	if littleEndian, _, _ := dstuKeyAlgorithm(cr.PublicKeyAlgorithm); littleEndian {
 		return cr.RawSubjectPublicKeyInfo, nil
 	}
 	return MarshalPublicKey(cr.PublicKey)
@@ -137,30 +138,10 @@ func CreateCertificateRequest(random io.Reader, template *x509.CertificateReques
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	var csr struct {
-		Info      asn1.RawValue
-		Algorithm asn1.RawValue
-		Signature asn1.RawValue
-	}
-	if err := unmarshal(der, &csr); err != nil {
-		return nil, fmt.Errorf("pki: CertificationRequest: %w", err)
-	}
-	// CertificationRequestInfo: version, subject, subjectPKInfo, attributes
-	info, err := replaceFields(csr.Info.Bytes, map[int][]byte{2: pub})
-	if err != nil {
-		return nil, fmt.Errorf("pki: CertificationRequestInfo: %w", err)
-	}
-	signatureAlg, err := asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: oidDSTU4145LE})
-	if err != nil {
-		return nil, fmt.Errorf("pki: signature algorithm: %w", err)
-	}
-	signature, err := signDSTU(random, key, dstu9311.DKE1(), info)
+	signer, err := newSigningKey(NewDSTUSigner(key), DSTU4145GOST34311, pub, "request")
 	if err != nil {
 		return nil, err
 	}
-	return asn1.Marshal(struct {
-		Info      asn1.RawValue
-		Algorithm asn1.RawValue
-		Signature asn1.BitString
-	}{asn1.RawValue{FullBytes: info}, asn1.RawValue{FullBytes: signatureAlg}, asn1.BitString{Bytes: signature, BitLength: 8 * len(signature)}})
+	// CertificationRequestInfo: version, subject, subjectPKInfo, attributes; it does not name the signature algorithm
+	return resign(context.Background(), random, der, -1, map[int][]byte{2: pub}, signer)
 }

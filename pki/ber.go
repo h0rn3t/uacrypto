@@ -1,9 +1,11 @@
 package pki
 
 import (
+	"bytes"
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 )
 
@@ -194,4 +196,77 @@ func derLength(n int) []byte {
 		octets = append([]byte{byte(n)}, octets...)
 	}
 	return append([]byte{0x80 | byte(len(octets))}, octets...) //nolint:gosec // G115: an int has at most 8 octets
+}
+
+// checkDER checks that b is one DER value: minimal definite lengths at every
+// level, and the DER form of BOOLEAN, INTEGER, ENUMERATED, BIT STRING, NULL,
+// OBJECT IDENTIFIER, strings and SET.
+func checkDER(b []byte) error {
+	der, err := toDER(b)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(der, b) {
+		return errNotDER
+	}
+	return checkDERValues(b, 0)
+}
+
+var errNotDER = errors.New("pki: BER, not DER")
+
+// checkDERValues checks the values in b, whose lengths are DER already.
+func checkDERValues(b []byte, depth int) error {
+	if depth > maxBERDepth {
+		return errors.New("pki: DER nested too deep")
+	}
+	for len(b) > 0 {
+		var v asn1.RawValue
+		var err error
+		if b, err = asn1.Unmarshal(b, &v); err != nil {
+			return err
+		}
+		if v.IsCompound {
+			if v.Class == asn1.ClassUniversal && v.Tag != asn1.TagSequence && v.Tag != asn1.TagSet {
+				return errNotDER // a string in chunks
+			}
+			if err := checkDERValues(v.Bytes, depth+1); err != nil {
+				return err
+			}
+			if v.Class == asn1.ClassUniversal && v.Tag == asn1.TagSet {
+				values, err := rawValues(v.Bytes)
+				if err != nil {
+					return err
+				}
+				if !slices.IsSortedFunc(values, bytes.Compare) {
+					return errNotDER
+				}
+			}
+			continue
+		}
+		if v.Class != asn1.ClassUniversal {
+			continue
+		}
+		switch v.Tag {
+		case asn1.TagSequence, asn1.TagSet:
+			return errNotDER
+		case asn1.TagBoolean:
+			err = unmarshal(v.FullBytes, new(bool))
+		case asn1.TagInteger:
+			err = unmarshal(v.FullBytes, new(*big.Int))
+		case asn1.TagEnum:
+			err = unmarshal(v.FullBytes, new(asn1.Enumerated))
+		case asn1.TagBitString:
+			err = unmarshal(v.FullBytes, new(asn1.BitString))
+		case asn1.TagOID:
+			err = unmarshal(v.FullBytes, new(asn1.ObjectIdentifier))
+		case asn1.TagNull:
+			if len(v.Bytes) != 0 {
+				err = errNotDER
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

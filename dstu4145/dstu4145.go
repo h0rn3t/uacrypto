@@ -1,5 +1,7 @@
 // Package dstu4145 implements the DSTU 4145-2002 elliptic curve digital
-// signature over the ten named binary curves of the standard.
+// signature over the named binary curves of the standard: the ten in a
+// polynomial basis (NamedCurve) and the five in an optimal normal basis
+// (NamedCurveONB).
 //
 // The arithmetic, the point compression and the signature follow
 // DSTU4145Signer and DSTU4145PointEncoder of Bouncy Castle, and the results
@@ -110,10 +112,11 @@ func (k *PrivateKey) Destroy() { clear(k.d[:]) }
 func (k *PrivateKey) destroyed() bool { return k.d == scalar{} }
 
 // Bytes returns the compressed point in the DSTU 4145 encoding: x as a
-// big-endian field element whose lowest bit is replaced by Tr(y/x).
+// big-endian field element, in the basis of the curve, whose lowest bit is
+// replaced by Tr(y/x).
 func (k *PublicKey) Bytes() []byte {
 	f := &k.curve.f
-	out := k.q.x.big().FillBytes(make([]byte, (f.m+7)/8))
+	out := k.curve.encode(k.q.x).big().FillBytes(make([]byte, (f.m+7)/8))
 	if k.q.x.isZero() {
 		return out
 	}
@@ -136,11 +139,13 @@ func ParsePublicKey(c *Curve, data []byte) (*PublicKey, error) {
 	if xInt.BitLen() > f.m {
 		return nil, errors.New("dstu4145: public key x is outside the field")
 	}
-	x := feFromBig(xInt)
+	encoded := feFromBig(xInt)
+	x := c.decode(encoded)
 	yTrace := uint64(data[len(data)-1] & 1)
 	// the lowest bit carried Tr(y/x); restore it from Tr(x) = Tr(a), which holds for subgroup points
 	if f.trace(x) != c.a {
-		x = f.add(x, felem{1})
+		encoded[0] ^= 1
+		x = c.decode(encoded)
 	}
 
 	var y felem
@@ -189,7 +194,7 @@ func sign(random io.Reader, k *PrivateKey, hash []byte) (r, s *big.Int, err erro
 		if fe.isZero() {
 			continue
 		}
-		r = truncate(c.f.mul(h, fe).big(), c.n.BitLen()-1) // below n, so a valid mulAdd operand
+		r = truncate(c.encode(c.f.mul(h, fe)).big(), c.n.BitLen()-1) // below n, so a valid mulAdd operand
 		if r.Sign() == 0 {
 			continue
 		}
@@ -211,7 +216,7 @@ func Verify(k *PublicKey, hash []byte, r, s *big.Int) bool {
 	if R.inf {
 		return false
 	}
-	return truncate(c.f.mul(c.hashToField(hash), R.x).big(), c.n.BitLen()-1).Cmp(r) == 0
+	return truncate(c.encode(c.f.mul(c.hashToField(hash), R.x)).big(), c.n.BitLen()-1).Cmp(r) == 0
 }
 
 // MarshalSignature encodes (r, s) from Sign on curve c as r||s, each a
@@ -242,16 +247,16 @@ func ParseSignature(sig []byte) (r, s *big.Int, err error) {
 	return new(big.Int).SetBytes(be[half:]), new(big.Int).SetBytes(be[:half]), nil
 }
 
-// hashToField reads the hash as a little-endian integer truncated to m bits;
-// a zero result becomes 1.
+// hashToField reads the hash as a little-endian integer truncated to m bits,
+// an element in the basis of c; zero becomes the element 1.
 func (c *Curve) hashToField(hash []byte) felem {
 	be := slices.Clone(hash)
 	slices.Reverse(be)
 	h := truncate(new(big.Int).SetBytes(be), c.f.m)
 	if h.Sign() == 0 {
-		h.SetInt64(1)
+		return felem{1}
 	}
-	return feFromBig(h)
+	return c.decode(feFromBig(h))
 }
 
 // truncate keeps the low bits of x.

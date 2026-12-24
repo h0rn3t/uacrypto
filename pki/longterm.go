@@ -54,10 +54,10 @@ type revocationValues struct {
 	Other asn1.RawValue   `asn1:"optional,tag:2"`
 }
 
-// hashOf returns the OtherHash of data under the digest algorithm alg; GOST
-// 34.311 uses ДКЕ №1, as Ukrainian tools do.
+// hashOf returns the OtherHash of data under the digest algorithm alg of a
+// signature; GOST 34.311 uses ДКЕ №1, as Ukrainian tools do.
 func hashOf(alg asn1.ObjectIdentifier, data []byte) (otherHash, error) {
-	h, err := newHash(alg, dstu9311.DKE1())
+	h, err := newDigest(alg, dstu9311.DKE1())
 	if err != nil {
 		return otherHash{}, err
 	}

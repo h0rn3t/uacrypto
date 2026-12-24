@@ -174,7 +174,7 @@ func keyAgreeRecipient(random io.Reader, key *dstu4145.PrivateKey, cert, recipie
 		// cryptonite names the key by the signature algorithm of the
 		// recipient certificate, dstu4145le with NULL parameters.
 		originator, err = asn1.MarshalWithParams(originatorPublicKey{
-			Algorithm: pkix.AlgorithmIdentifier{Algorithm: oidDSTU4145LE, Parameters: asn1.NullRawValue},
+			Algorithm: pkix.AlgorithmIdentifier{Algorithm: dstuKeyOID(pub.Key.Curve(), true), Parameters: asn1.NullRawValue},
 			PublicKey: asn1.BitString{Bytes: octets, BitLength: 8 * len(octets)},
 		}, "tag:1")
 	}
@@ -400,8 +400,8 @@ func originatorKey(wrapper asn1.RawValue, curve *dstu4145.Curve, pool []*x509.Ce
 	if _, err := asn1.UnmarshalWithParams(id.FullBytes, &opk, "tag:1"); err != nil {
 		return nil, err
 	}
-	littleEndian := opk.Algorithm.Algorithm.Equal(oidDSTU4145LE)
-	if !littleEndian && !opk.Algorithm.Algorithm.Equal(oidDSTU4145BE) {
+	littleEndian, onb, ok := dstuKeyAlgorithm(opk.Algorithm.Algorithm)
+	if !ok || onb != curve.IsONB() {
 		return nil, fmt.Errorf("key algorithm %v: %w", opk.Algorithm.Algorithm, x509.ErrUnsupportedAlgorithm)
 	}
 	var point []byte

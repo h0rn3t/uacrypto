@@ -165,3 +165,30 @@ SHA-256. Метод `VERIFY` UAPKI дає `TOTAL-VALID` з цим гешем (`i
 ```text
 6007deddc82b8168e5c9550ea24acfe59f2b83fd3fd1c19566a13a47cd708093  uapki-sign-hash-sha256.p7s
 ```
+
+Криві ДСТУ 4145 в оптимальному нормальному базисі (ОНБ):
+
+| Файл | Що це |
+|---|---|
+| `uapki-onb-params.txt` | явні параметри (`DSTU4145ECBinary`) п'яти кривих, рядок — степінь поля, DER для алгоритму little-endian (`1.2.804.2.1.1.1.1.3.1.2`) і для big-endian (`…3.1.2.1.1`); у першому `b` і базова точка little-endian, у другому big-endian. Виписано 2026-12-24 з `library/common/pkix/dstu4145-params.c` UAPKI, коміт `db2da76` |
+| `cryptonite-onb-cms.txt` | рядок для кожної кривої: назва, самопідписаний сертифікат, CMS SignedData з вмістом «договір <назва>» і ГОСТ 34.311, який підписав модуль `pkix` cryptonite (коміт `3618d340`) 2026-12-24 (`make -C parity cryptonite-cms`; сертифікати видав uacrypto, cryptonite їх перевірила) |
+
+Відповіді cryptonite з того самого коміту для її іменованих параметрів, 2026-12-24, з ключами й секретами
+підставного генератора ([`parity/cryptonite/params.c`](../../parity/cryptonite/params.c)); цілі числа й точки
+little-endian, `make -C parity cryptonite-params` відтворює файли й порівнює байт у байт:
+
+| Файл | Поля рядка |
+|---|---|
+| `dstu9311/testdata/cryptonite_sbox.txt` | ID 1–18, пакована таблиця, ключ, відкритий текст, шифротекст простої заміни |
+| `gost3410/testdata/cryptonite_params.txt` | ID 1–5, `d`, `x‖y`, геш, `r`, `s` |
+| `dstu4145/testdata/cryptonite_onb.txt` | степінь поля, `d`, стиснений ключ, геш, секрет підпису, `r`, `s` |
+
+Контейнери, створені 2026-12-24 чужими засобами з новими ключами, які більше ніде не вжито:
+
+| Файл | Засіб | Що це |
+|---|---|---|
+| `openssl-ec-key.der` | OpenSSL 4.1.1 | ключ P-256 у PKCS#8 без пароля |
+| `openssl-ec-aes-sha{224,256,384,512}.p8` | OpenSSL 4.1.1, `pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA…` | той самий ключ з паролем `пароль` |
+| `openssl-ec-mac-sha{224,256,384,512}.p12` | OpenSSL 4.1.1, `pkcs12 -export … -macalg sha…` | той самий ключ, `friendlyName` «Ключ N», сертифікат і ЦСК, пароль `пароль` |
+| `java-multi.jks` | keytool OpenJDK 21.0.13.1 | ключ EC «ключec» з паролем `keypass1`, ключ RSA «rsa» і довірений сертифікат «довірений»; пароль сховища `storepass` |
+| `java-multi.p12` | keytool OpenJDK 21.0.13.1 | «rsa» і «довірений» з `java-multi.jks` у PKCS#12, пароль `storepass` |

@@ -54,9 +54,9 @@ type tstInfo struct {
 }
 
 // VerifyTimeStamp verifies the RFC 3161 time-stamp token, DER or BER, over
-// data: the DSTU 4145 signature of the token, a TSA certificate for time
-// stamping, and the message imprint, a Kupyna or GOST 34.311 (ДКЕ №1) hash of
-// data. A token over other data is ErrInvalidSignature. The TSA certificate
+// data: the signature of the token, a TSA certificate for time
+// stamping, and the message imprint, a Kupyna, GOST 34.311 (ДКЕ №1) or SHA-2
+// hash of data. A token over other data is ErrInvalidSignature. The TSA certificate
 // is not checked against any trust anchor: check it with VerifyCertificate at
 // TimeStamp.Time, or a forged token can move the time of a signature.
 func VerifyTimeStamp(token, data []byte) (*TimeStamp, error) {
@@ -87,7 +87,7 @@ func verifyTimeStamp(token, data []byte, certs []*x509.Certificate) (*TimeStamp,
 	if err := unmarshal(content, &info); err != nil {
 		return nil, nil, fmt.Errorf("pki: TSTInfo: %w", err)
 	}
-	h, err := newHash(info.Imprint.Algorithm.Algorithm, dstu9311.DKE1())
+	h, err := newDigest(info.Imprint.Algorithm.Algorithm, dstu9311.DKE1())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -117,7 +117,7 @@ func (c *TSAClient) TimeStamp(ctx context.Context, data []byte) (token []byte, t
 }
 
 func (c *TSAClient) timeStamp(ctx context.Context, alg asn1.ObjectIdentifier, data []byte) ([]byte, *TimeStamp, error) {
-	h, err := newHash(alg, dstu9311.DKE1())
+	h, err := newDigest(alg, dstu9311.DKE1())
 	if err != nil {
 		return nil, nil, err
 	}

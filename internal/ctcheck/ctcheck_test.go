@@ -5,6 +5,7 @@ package ctcheck
 import (
 	"crypto/cipher"
 	"crypto/rand"
+	"io"
 	"math/big"
 	"testing"
 
@@ -126,6 +127,33 @@ func TestDSTU4145SignNonce(t *testing.T) {
 				panic(err)
 			}
 		}))
+}
+
+// The normal basis adds the conversion of r = h·x(eG), whose high bits stay
+// secret, to signing.
+func TestDSTU4145ONB(t *testing.T) {
+	c, err := dstu4145.NamedCurveONB(dstu4145.M233ONB)
+	if err != nil {
+		t.Fatalf("NamedCurveONB(M233ONB) error = %v", err)
+	}
+	size := (c.Order().BitLen() + 7) / 8
+	k := privateKey(c, scalar(c, size, 1))
+	hash := secret(1, 32)
+	sign := func(random io.Reader, k *dstu4145.PrivateKey) {
+		if _, _, err := dstu4145.Sign(random, k, hash); err != nil {
+			panic(err)
+		}
+	}
+	t.Run("key", func(t *testing.T) {
+		check(t, Run(samples,
+			func(class int) *dstu4145.PrivateKey { return privateKey(c, scalar(c, size, class)) },
+			func(k *dstu4145.PrivateKey) { sign(rand.Reader, k) }))
+	})
+	t.Run("nonce", func(t *testing.T) {
+		check(t, Run(samples,
+			func(class int) fixedReader { return scalar(c, size, class) },
+			func(e fixedReader) { sign(e, k) }))
+	})
 }
 
 type blockInput struct {

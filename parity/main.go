@@ -10,6 +10,11 @@
 //	parity envelope-gen go_env.txt  makes keys, certificates and CMS EnvelopedData for jkurwa (envelope.go)
 //	parity envelope-check go_env.txt jkurwa_env.txt
 //	                                decrypts the EnvelopedData jkurwa sent back
+//	parity uapki-sign driver dir    signs CMS and opens PKCS#12 on both sides with UAPKI (interop.go)
+//	parity cryptonite-gen go.txt    makes CMS signatures over ONB keys for parity/cryptonite/cms.c
+//	parity cryptonite-check out.txt checks the ones it made
+//	parity openssl openssl          the same with the openssl command (interop_tools.go)
+//	parity java keytool             opens PKCS#12 and JKS on both sides with keytool
 //
 // Case lines are space-separated hex ("-" for an empty value):
 //
@@ -82,9 +87,21 @@ func run(args []string, out io.Writer) error {
 		return uapkiEnvelopeGen(args[1], args[2], args[3])
 	case len(args) == 4 && args[0] == "uapki-env-check":
 		return uapkiEnvelopeCheck(args[1], args[2], args[3], out)
+	case len(args) == 3 && args[0] == "uapki-sign":
+		return uapkiSign(args[1], args[2], out)
+	case len(args) == 2 && args[0] == "cryptonite-gen":
+		return cryptoniteGen(args[1])
+	case len(args) == 2 && args[0] == "cryptonite-check":
+		return cryptoniteCheck(args[1], out)
+	case len(args) == 2 && args[0] == "openssl":
+		return checkOpenSSL(args[1], out)
+	case len(args) == 2 && args[0] == "java":
+		return checkJava(args[1], out)
 	}
-	return errors.New("usage: parity gen | parity verify <signatures.txt> | parity czo <CACertificates.p7b> | parity cms <rust.txt> <go.txt> | parity tsa <URL> <rust_cms.txt> <rust_t.txt> <go.txt> | parity envelope-gen <go_env.txt> | parity envelope-check <go_env.txt> <jkurwa_env.txt> | parity uapki-env-gen <p12> <cer> <uapki_env_go.txt> | parity uapki-env-check <p12> <cer> <uapki_env.txt>")
+	return errors.New("usage: parity gen | parity verify <signatures.txt> | parity czo <CACertificates.p7b> | parity cms <rust.txt> <go.txt> | parity tsa <URL> <rust_cms.txt> <rust_t.txt> <go.txt> | parity envelope-gen <go_env.txt> | parity envelope-check <go_env.txt> <jkurwa_env.txt> | parity uapki-env-gen <p12> <cer> <uapki_env_go.txt> | parity uapki-env-check <p12> <cer> <uapki_env.txt> | parity uapki-sign <driver> <cm-pkcs12 dir> | parity cryptonite-gen <go.txt> | parity cryptonite-check <out.txt> | parity openssl <openssl> | parity java <keytool>")
 }
+
+var dke1 = dstu9311.DKE1()
 
 func encode(b []byte) string {
 	if len(b) == 0 {

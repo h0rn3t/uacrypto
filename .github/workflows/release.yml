@@ -56,7 +56,7 @@ jobs:
       - name: Test
         run: |
           go vet ./...
-          go test -race ./...
+          go test -race -timeout 20m ./... # pki alone takes about 10 minutes
 
       - name: Create the release
         env:
