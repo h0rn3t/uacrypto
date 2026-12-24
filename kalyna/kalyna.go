@@ -28,6 +28,19 @@
 // systems that talk only to themselves. Reusing a GCM or CCM nonce under one
 // key is catastrophic and is not detected.
 //
+// The caller provides what the standard asks of IVs and keys; nothing here
+// checks it. An IV must not repeat under one key in any mode (Г.3), and for
+// CFB and CBC it must also be random and unpredictable (8.1, 10.1). Annex Г.2
+// recommends a limit on the blocks processed under one key:
+//
+//	block           CTR, CFB, CBC, OFB, XTS   CMAC, CCM, GCM, GMAC, KW
+//	128 bits        2^60                      2^46
+//	256 bits        2^124                     2^109
+//	512 bits        2^251                     2^237
+//
+// KW has no IV, so the same key data wraps to the same bytes: change the
+// wrapping key before wrapping the same data again (Г.3).
+//
 // The block cipher (encryption, decryption and key expansion) runs in constant
 // time on 64-bit platforms. The modes take no secret-dependent branches or
 // table lookups beyond the cipher; the timing test covers the cipher, CMAC,

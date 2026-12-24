@@ -127,6 +127,35 @@ func TestStandardBitCTR(t *testing.T) {
 	}
 }
 
+// A partial last segment takes the last bits of its keystream block (formula
+// (12)). The block here is E(10 11 ... 1f) under the key 00 01 ... 0f, which
+// example В.2.6 gives as 81bf1c7d779bac20e1c9ea39b4d2ad06, so zero bits
+// encrypt to its tail.
+func TestCFBPartialSegmentBits(t *testing.T) {
+	t.Parallel()
+	c, err := kalyna.NewCFBBits(mustCipher(t, 16, 16), 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		bitLen int
+		want   string
+	}{
+		{13, "6830"},   // the low 13 bits of ad06
+		{20, "2ad060"}, // the digits 2ad06
+	} {
+		zeros := make([]byte, (tt.bitLen+7)/8)
+		ct, err := c.EncryptBits(sequence(16, 16), zeros, tt.bitLen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		equalHex(t, "CFB-128 partial segment", ct, tt.want)
+		if back, err := c.DecryptBits(sequence(16, 16), ct, tt.bitLen); err != nil || !bytes.Equal(back, zeros) {
+			t.Errorf("DecryptBits(%x, %d bits) = %x, %v; want zeros", ct, tt.bitLen, back, err)
+		}
+	}
+}
+
 func TestStandardBitMAC(t *testing.T) {
 	t.Parallel()
 	h, err := kalyna.CMACBits(mustCipher(t, 32, 32), sequence(32, 72), 570, 16)

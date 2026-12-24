@@ -14,6 +14,11 @@ import (
 // be a whole, positive number of blocks; [WrapPadded] wraps a key of any other
 // length. A zero integrity block is appended before wrapping, so the result
 // is one block longer than key.
+//
+// From 21 blocks on (336, 672 or 1344 bytes, the padding of KW-p included)
+// the result differs from that of UAPKI and cryptonite, which keep only the
+// low byte of the step counter, where formula (30) has half a block of it.
+// Neither side then unwraps the keys of the other.
 func WrapKW(block cipher.Block, key []byte) ([]byte, error) {
 	n, err := blockBytes(block)
 	if err != nil {

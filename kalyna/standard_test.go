@@ -3,6 +3,7 @@ package kalyna_test
 import (
 	"bytes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/hex"
 	json "encoding/json/v2"
 	"os"
@@ -254,10 +255,11 @@ func TestStandardGCM(t *testing.T) {
 
 // TestUAPKIModes checks the cases the examples of the standard leave out
 // (partial blocks in GCM and CCM, CCM without associated data, the counter
-// carry out of the low half, a KW-p key whose length ends a block) against
+// carry out of the low half, a KW-p key whose length ends a block, CCM tags of
+// 8 and 48 bytes, CCM lengths above 255) against
 // testdata/uapki_modes.txt, written by parity/uapki/kalyna_modes.c with the
-// certified UAPKI at commit 1996c0f (UAPKI_REV of parity/Makefile) on
-// 2026-12-15. The key of every line is 00 01 02 ... kwp lines are KW-p
+// certified UAPKI at commit db2da76 (UAPKI_REV of parity/Makefile) on
+// 2026-12-24. The key of every line is 00 01 02 ... kwp lines are KW-p
 // as 15.4 pads the key; kwp-uapki lines are what UAPKI, and uacrypto up to
 // v0.0.17, write for the same key, which UnwrapPadded reads too.
 func TestUAPKIModes(t *testing.T) {
@@ -346,10 +348,28 @@ func TestUAPKIModes(t *testing.T) {
 			t.Fatalf("unknown line %q", line)
 		}
 	}
-	for mode, want := range map[string]int{"gcm": 25, "ccm": 25, "kw": 15, "kwp": 15, "kwp-uapki": 15} {
+	for mode, want := range map[string]int{"gcm": 25, "ccm": 28, "kw": 15, "kwp": 15, "kwp-uapki": 15} {
 		if counts[mode] != want {
 			t.Errorf("%s: got %d vectors, want %d", mode, counts[mode], want)
 		}
+	}
+}
+
+// From 21 blocks on, KW takes more than 255 steps, and the counter of formula
+// (30) its second byte. UAPKI and cryptonite keep one byte there, so the
+// expected value is the SHA-256 of what @li0ard/dstu 0.2.0 gives.
+func TestWrapKWLongCounter(t *testing.T) {
+	b, key := newBlock(t, 16, sequence(0, 16)), sequence(30, 21*16)
+	wrapped, err := kalyna.WrapKW(b, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "5ec6d226ba1b80dc73e22d182b27e61f3f339eeba258c13a6919dd1b7c3310b4"
+	if sum := sha256.Sum256(wrapped); hex.EncodeToString(sum[:]) != want {
+		t.Errorf("SHA-256 of WrapKW(%d bytes) = %x, want %s", len(key), sum, want)
+	}
+	if back, err := kalyna.UnwrapKW(b, wrapped); err != nil || !bytes.Equal(back, key) {
+		t.Errorf("UnwrapKW(%d bytes) = %x, %v; want %x", len(wrapped), back, err, key)
 	}
 }
 

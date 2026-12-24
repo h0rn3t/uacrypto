@@ -3,7 +3,8 @@
  * of UAPKI (https://github.com/specinfo-ua/UAPKI), for the cases where the
  * examples of the standard stop: partial blocks of the additional data and of
  * the ciphertext, CCM without additional data, the counter carry out of the
- * low half of the block, and a KW-p key whose length field fills its block.
+ * low half of the block, a KW-p key whose length field fills its block, CCM
+ * tags of 8 and 48 bytes, and CCM lengths above 255 bytes.
  * The output is kalyna/testdata/uapki_modes.txt.
  *
  *	kalyna_modes > uapki_modes.txt
@@ -208,5 +209,11 @@ int main(void)
         ccm(16, 16, 4, 16, aad128[j], 17);
     }
     ccm(64, 64, 8, 16, 1, 1);
+    /* The tag codes 2 and 5 of table 13.3, and lengths above one byte. */
+    ccm(16, 16, 4, 8, 5, 19);
+    ccm(64, 64, 4, 48, 5, 67);
+    ccm(16, 16, 4, 16, 300, 301);
+    /* No KW of 21 blocks or more: uapkic keeps one byte of the step counter
+     * ("swap[block_size_kw_byte] ^= i"), against formula (30). */
     return 0;
 }

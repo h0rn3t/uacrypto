@@ -21,6 +21,9 @@ type CFB struct {
 // NewCFB returns CFB with a segment of segment bytes over block, which is
 // already keyed. The segment is 1, 8, 16, 32 or 64 bytes and must fit
 // in one block. For a one-bit segment use [NewCFBBits].
+//
+// The IV given to Encrypt must be random and unpredictable for every message
+// (8.1): take it from crypto/rand. CFB does not authenticate the message.
 func NewCFB(block cipher.Block, segment int) (*CFB, error) {
 	n, err := blockBytes(block)
 	if err != nil {
