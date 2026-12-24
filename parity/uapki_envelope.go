@@ -3,12 +3,11 @@ package main
 import (
 	"bytes"
 	crand "crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
-	"encoding/asn1"
 	"encoding/base64"
 	"fmt"
 	"io"
-	"math/big"
 	"os"
 
 	"github.com/h0rn3t/uacrypto/pki"
@@ -43,7 +42,7 @@ func unb64(s string) ([]byte, error) {
 // EncryptEnvelopedDataKalyna writes for that recipient, every value base64:
 //
 //	S <PKCS#12> <password> <key id>
-//	R <recipient certificate> <its IssuerAndSerialNumber>
+//	R <recipient certificate> <SHA-256 of its DER>
 //	E <content> <envelope>
 func uapkiEnvelopeGen(p12, cer, path string) error {
 	store, err := os.ReadFile(p12) //nolint:gosec // G703: the operator names the file on the command line
@@ -54,16 +53,10 @@ func uapkiEnvelopeGen(p12, cer, path string) error {
 	if err != nil {
 		return err
 	}
-	id, err := asn1.Marshal(struct {
-		Issuer asn1.RawValue
-		Serial *big.Int
-	}{asn1.RawValue{FullBytes: cert.RawIssuer}, cert.SerialNumber})
-	if err != nil {
-		return err
-	}
+	id := sha256.Sum256(cert.Raw)
 	w := new(bytes.Buffer)
 	fmt.Fprintln(w, "S", b64(store), uapkiPassword, uapkiKeyID)
-	fmt.Fprintln(w, "R", b64(cert.Raw), b64(id))
+	fmt.Fprintln(w, "R", b64(cert.Raw), b64(id[:]))
 	for _, n := range uapkiContentLengths {
 		content := make([]byte, n)
 		_, _ = crand.Read(content) // crypto/rand.Read never fails

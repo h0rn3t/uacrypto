@@ -312,3 +312,34 @@ func TestOCSPClientRejects(t *testing.T) {
 		t.Error("Check(certificate without an OCSP server, no URL) error = nil, want error")
 	}
 }
+
+func TestOCSPClientCertificateHash(t *testing.T) {
+	issuer := newTestSigner(t)
+	f, srv := newFakeOCSP(t, "", issuer, nil)
+	tests := []struct {
+		cert           string
+		override, want asn1.ObjectIdentifier
+	}{
+		{"vchasno-gost.der", nil, oidGOST34311},
+		{"dksu-ocsp-be.der", nil, oidGOST34311},
+		{"vchasno-kupyna.der", nil, oidKupyna256},
+		{"monobank-cmp-kupyna512.der", nil, asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 2, 2, 3}},
+		{"vchasno-gost.der", oidKupyna256, oidKupyna256},
+	}
+	for _, tt := range tests {
+		client := pki.OCSPClient{URL: srv.URL, HTTPClient: srv.Client(), CertIDHash: tt.override}
+		if _, err := client.Check(t.Context(), readCert(t, tt.cert), issuer.cert); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		got := f.hashAlg
+		f.mu.Unlock()
+		if !got.Equal(tt.want) {
+			t.Errorf("%s override %v: CertID hash = %v, want %v", tt.cert, tt.override, got, tt.want)
+		}
+	}
+	client := pki.OCSPClient{URL: srv.URL, CertIDHash: asn1.ObjectIdentifier{1, 2, 3}}
+	if _, err := client.Check(t.Context(), issuer.cert, issuer.cert); !errors.Is(err, x509.ErrUnsupportedAlgorithm) {
+		t.Errorf("unsupported CertID hash: got %v, want ErrUnsupportedAlgorithm", err)
+	}
+}

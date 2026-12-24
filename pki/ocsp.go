@@ -277,14 +277,17 @@ func checkResponder(responder, issuer *x509.Certificate, producedAt time.Time) e
 // An OCSPClient asks OCSP responders (RFC 6960) about certificates over
 // HTTP, as Ukrainian CAs serve them.
 type OCSPClient struct {
-	URL        string       // "": the first OCSP server named in the certificate
-	HTTPClient *http.Client // nil: a client with a 30-second timeout
-	GOST34311  bool         // hash the CertID with GOST 34.311 instead of Kupyna-256
+	URL        string                // "": the first OCSP server named in the certificate
+	HTTPClient *http.Client          // nil: a client with a 30-second timeout
+	GOST34311  bool                  // force GOST 34.311 when CertIDHash is unset
+	CertIDHash asn1.ObjectIdentifier // optional override: GOST 34.311 or Kupyna
 }
 
 // Check asks about cert, issued by issuer, with a random nonce, and returns
 // the response after ParseOCSPResponse and a check that the responder echoed
-// the nonce, which makes the response fresh. With no URL, Check connects to
+// the nonce, which makes the response fresh. By default CertID uses the hash
+// of the certificate's DSTU 4145 signature, or Kupyna-256 if unknown.
+// With no URL, Check connects to
 // the address the certificate names; set URL for a certificate you do not
 // trust to name it.
 func (c *OCSPClient) Check(ctx context.Context, cert, issuer *x509.Certificate) (*OCSPResponse, error) {
@@ -295,9 +298,20 @@ func (c *OCSPClient) Check(ctx context.Context, cert, issuer *x509.Certificate) 
 		}
 		url = cert.OCSPServer[0]
 	}
-	alg := oidKupyna256
-	if c.GOST34311 {
+	alg := c.CertIDHash
+	switch {
+	case len(alg) != 0:
+		if !alg.Equal(oidGOST34311) && !alg.Equal(oidKupyna256) && !alg.Equal(oidKupyna384) && !alg.Equal(oidKupyna512) {
+			return nil, fmt.Errorf("pki: OCSP CertID hash %v: %w", alg, x509.ErrUnsupportedAlgorithm)
+		}
+	case c.GOST34311:
 		alg = oidGOST34311
+	default:
+		sig, _ := CertificateSignatureAlgorithm(cert)
+		alg, _, _ = signatureScheme(sig)
+		if alg == nil {
+			alg = oidKupyna256
+		}
 	}
 	id, err := newCertID(alg, cert.SerialNumber, issuer)
 	if err != nil {

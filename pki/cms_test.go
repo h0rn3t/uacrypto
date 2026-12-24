@@ -189,6 +189,7 @@ type cmsOptions struct {
 	wrapped     bool // signature value as a DER OCTET STRING, as Bouncy Castle writes it
 	bigEndian   bool // dstu4145be: s||r big-endian
 	byKeyID     bool // identify the signer by subjectKeyIdentifier
+	certValues  []*x509.Certificate
 	omitCert    bool // leave the signer certificate out of the SignedData
 	wrongDigest bool // a messageDigest attribute that does not match the content
 	wrongType   bool // a contentType attribute that does not match eContentType
@@ -247,7 +248,16 @@ func (s *testSigner) signedData(t *testing.T, content []byte, o cmsOptions) []by
 		SignedAttrs        asn1.RawValue `asn1:"optional"`
 		SignatureAlgorithm pkix.AlgorithmIdentifier
 		Signature          []byte
-	}{version, sid, pkix.AlgorithmIdentifier{Algorithm: oidGOST34311}, attrs, pkix.AlgorithmIdentifier{Algorithm: alg}, sig}
+		UnsignedAttrs      asn1.RawValue `asn1:"optional,tag:1"`
+	}{version, sid, pkix.AlgorithmIdentifier{Algorithm: oidGOST34311}, attrs, pkix.AlgorithmIdentifier{Algorithm: alg}, sig, asn1.RawValue{}}
+	if o.certValues != nil {
+		var values []asn1.RawValue
+		for _, c := range o.certValues {
+			values = append(values, asn1.RawValue{FullBytes: c.Raw})
+		}
+		attr := attribute{oidCertValues, asn1.RawValue{Tag: asn1.TagSet, IsCompound: true, Bytes: mustMarshal(t, values)}}
+		signerInfo.UnsignedAttrs = asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 1, IsCompound: true, Bytes: mustMarshal(t, attr)}
+	}
 
 	encap := struct {
 		Type    asn1.ObjectIdentifier
@@ -512,5 +522,29 @@ func TestSignDataRejectsOtherKey(t *testing.T) {
 	s, other := newTestSigner(t), newTestSigner(t)
 	if der, err := pki.SignData(rand.Reader, []byte("x"), other.key, s.cert, pki.SignOptions{}); err == nil {
 		t.Errorf("SignData(key of another certificate) = %x, want error", der)
+	}
+}
+
+func TestVerifySignedDataCertificateValues(t *testing.T) {
+	root := newTestSigner(t)
+	s := issueTestSigner(t, root, "leaf", "")
+	other := issueTestSigner(t, root, "other", "") // same issuer and serial, different key
+	content := []byte("contract")
+	opts := cmsOptions{omitCert: true, detached: true, certValues: []*x509.Certificate{other.cert, s.cert, root.cert}}
+	der := s.signedData(t, content, opts)
+	_, signers, err := pki.VerifySignedData(der, content, nil)
+	if err != nil || len(signers) != 1 || !signers[0].Certificate.Equal(s.cert) {
+		t.Fatalf("signer from certificate-values = %v, %v", signers, err)
+	}
+	if _, _, err := pki.VerifySignedData(der, []byte("changed"), nil); !errors.Is(err, pki.ErrInvalidSignature) {
+		t.Errorf("changed content: got %v, want ErrInvalidSignature", err)
+	}
+	digest := gost34311.Sum(content)
+	if _, err := pki.VerifySignedDataDigest(der, digest[:], nil); err != nil {
+		t.Errorf("detached digest with certificate-values: %v", err)
+	}
+	opts.certValues = []*x509.Certificate{other.cert, root.cert}
+	if _, _, err := pki.VerifySignedData(s.signedData(t, content, opts), content, nil); !errors.Is(err, pki.ErrInvalidSignature) {
+		t.Errorf("unrelated certificate-values: got %v, want ErrInvalidSignature", err)
 	}
 }

@@ -16,13 +16,14 @@ CRYPTONITE_REV    := 3618d340d22e27a6becf97d89c453f8e64068a39
 CRYPTONITE_SHA256 := 7da75f28041682c38a7d274dbde64f4d68a1d21f5eb8617e8330ab93c5f27d8b
 CRYPTONITE_URL    := https://github.com/privat-it/cryptonite/archive/$(CRYPTONITE_REV).tar.gz
 CRYPTONITE_SRC    := $(OUT)/cryptonite-$(CRYPTONITE_REV)/src/cryptonite/c
-UAPKI_REV    := 1996c0fe56dbbc69f5b00d67784a5bc3033b57fe
-UAPKI_SHA256 := b2df7392abb7c8fe72047580f360b262c793e395a7549f1a6735916dc5b912b3
+UAPKI_REV    := db2da76d5bd0649040662b7a30fc552d6a98defc
+UAPKI_SHA256 := 3032935f0b472a7c20aee2e4f2a0cfa995d437b3172bd41b0a0ed1d5f611aca0
 UAPKI_URL    := https://github.com/specinfo-ua/UAPKI/archive/$(UAPKI_REV).tar.gz
 UAPKIC_SRC   := $(OUT)/UAPKI-$(UAPKI_REV)/library/uapkic
-UAPKIC_LIB   := $(OUT)/uapkic-build/libuapkic.a
+UAPKIC_BUILD := $(OUT)/uapkic-build-$(UAPKI_REV)
+UAPKIC_LIB   := $(UAPKIC_BUILD)/libuapkic.a
 UAPKI_LIB    := $(OUT)/UAPKI-$(UAPKI_REV)/library
-UAPKI_BUILD  := $(OUT)/uapki-cms-build
+UAPKI_BUILD  := $(OUT)/uapki-cms-build-$(UAPKI_REV)
 UAPKI_DATA   := $(UAPKI_LIB)/test/data
 CC         ?= cc
 CMAKE      ?= cmake
@@ -126,8 +127,8 @@ $(UAPKIC_SRC):
 	rm $(OUT)/uapki.tar.gz.tmp
 
 $(UAPKIC_LIB): $(UAPKIC_SRC)
-	$(CMAKE) -S $(UAPKIC_SRC) -B $(OUT)/uapkic-build -DUAPKI_LIBS_TYPE=STATIC -DUAPKI_DISABLE_COPY=ON
-	$(CMAKE) --build $(OUT)/uapkic-build
+	$(CMAKE) -S $(UAPKIC_SRC) -B $(UAPKIC_BUILD) -DUAPKI_LIBS_TYPE=STATIC -DUAPKI_DISABLE_COPY=ON
+	$(CMAKE) --build $(UAPKIC_BUILD)
 
 # UAPKI — сертифікований форк cryptonite: ГОСТ 34.311, Купина, ГОСТ 28147 (блок, CFB, імітовставка), Калина
 # і ДСТУ 4145 в обидва боки

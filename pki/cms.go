@@ -120,9 +120,9 @@ func (sd *signedData) marshal() ([]byte, error) {
 // content in one OCTET STRING, not in chunks; other BER is ErrMalformed.
 // Every SignerInfo must verify, and so must the signature time-stamp of a
 // CAdES-T signer and the validation data of a CAdES-X Long one. When the SignedData carries no content, detached is the signed
-// content; otherwise detached must be nil. The signer, TSA and OCSP responder
-// certificates are looked up in the SignedData, the time-stamp token or OCSP
-// response, the certValues attribute, and then in certs: IIT leaves the TSA
+// content; otherwise detached must be nil. The signer certificate is sought in SignedData,
+// certs and the signer's own certificate-values. TSA and OCSP certificates
+// can also come from the token or response. IIT leaves the TSA
 // and responder certificates out, so pass the CA certificates
 // (CACertificates.p7b of the ЦЗО) to verify its CAdES-T and CAdES-X Long.
 //
@@ -215,17 +215,30 @@ func verifySignedData(der, detached, digest []byte, certs []*x509.Certificate) (
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("%w: signer %d: %w", ErrMalformed, i, err)
 		}
+		attrs, err := parseAttributes(si.UnsignedAttrs)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("pki: signer %d unsigned attributes: %w", i, err)
+		}
+		long, err := parseLongTermData(attrs)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("pki: signer %d validation data: %w", i, err)
+		}
+		// Unsigned certificate-values supply candidates only for this SignerInfo.
+		candidates := append(slices.Clip(pool), long.certs...)
 		// several certificates can carry the SID, as a renewed certificate of
 		// the same key does: the signature and its ESS reference pick the one
 		var signer Signer
 		err = ErrCertificateNotFound
-		for _, cert := range pool {
+		for _, cert := range candidates {
 			if !match(cert) {
 				continue
 			}
-			if signer, err = verifySignerInfo(si, encap.Type, content, digest, cert, pool); !errors.Is(err, ErrInvalidSignature) {
+			if signer, err = verifySignerInfo(si, encap.Type, content, digest, cert); !errors.Is(err, ErrInvalidSignature) {
 				break
 			}
+		}
+		if err == nil {
+			err = signer.verifyUnsigned(si.Signature, attrs, long, candidates)
 		}
 		if err != nil && signer.Certificate == nil {
 			return nil, nil, nil, fmt.Errorf("pki: signer %d: %w", i, err)
@@ -297,11 +310,8 @@ func certificateMatcher(id asn1.RawValue) (func(*x509.Certificate) bool, error) 
 	}, nil
 }
 
-// verifySignerInfo checks one signer: the signed attributes against the
-// content, the signature over the attributes, or over the content when there
-// are none, the signature time-stamp and the CAdES-X Long validation data
-// when there are, with the issuers taken from pool.
-func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content, contentDigest []byte, cert *x509.Certificate, pool []*x509.Certificate) (Signer, error) {
+// verifySignerInfo checks the signed attributes and signature with cert.
+func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content, contentDigest []byte, cert *x509.Certificate) (Signer, error) {
 	signer := Signer{Certificate: cert}
 	key, err := ParsePublicKey(cert.RawSubjectPublicKeyInfo)
 	if err != nil {
@@ -340,30 +350,24 @@ func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content,
 		}
 	}
 
-	attrs, err := parseAttributes(si.UnsignedAttrs)
-	if err != nil {
-		return signer, fmt.Errorf("unsigned attributes: %w", err)
-	}
-	long, err := parseLongTermData(attrs)
-	if err != nil {
-		return signer, fmt.Errorf("validation data: %w", err)
-	}
-	// IIT leaves the TSA and OCSP responder certificates out of CAdES-X Long
-	// for the verifier's CA certificate bundle
-	pool = append(slices.Clone(pool), long.certs...)
+	return signer, nil
+}
+
+func (signer *Signer) verifyUnsigned(signature []byte, attrs []attribute, long longTermData, pool []*x509.Certificate) error {
+	var err error
 	if i := slices.IndexFunc(attrs, func(a attribute) bool { return a.Type.Equal(oidSignatureTimeStamp) }); i >= 0 {
 		var token asn1.RawValue // the first of the attribute's tokens
 		if _, err := asn1.Unmarshal(attrs[i].Values.Bytes, &token); err != nil {
-			return signer, fmt.Errorf("signature time-stamp: %w", err)
+			return fmt.Errorf("signature time-stamp: %w", err)
 		}
-		if signer.TimeStamp, _, err = verifyTimeStamp(token.FullBytes, si.Signature, pool); err != nil {
-			return signer, fmt.Errorf("signature time-stamp: %w", err)
+		if signer.TimeStamp, _, err = verifyTimeStamp(token.FullBytes, signature, pool); err != nil {
+			return fmt.Errorf("signature time-stamp: %w", err)
 		}
 	}
-	if signer.Chain, signer.OCSP, err = long.verify(cert, pool); err != nil {
-		return signer, fmt.Errorf("validation data: %w", err)
+	if signer.Chain, signer.OCSP, err = long.verify(signer.Certificate, pool); err != nil {
+		return fmt.Errorf("validation data: %w", err)
 	}
-	return signer, nil
+	return nil
 }
 
 // setUnsignedAttrs replaces the unsigned attributes of si with attrs.

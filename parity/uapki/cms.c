@@ -7,7 +7,7 @@
  * uapki_env_go.txt is what parity uapki-env-gen writes, every value base64:
  *
  *	S <PKCS#12> <password> <key id>
- *	R <recipient certificate> <its IssuerAndSerialNumber>
+ *	R <recipient certificate> <SHA-256 of its DER>
  *	E <content> <envelope of uacrypto>
  *
  * It opens the key store, decrypts every envelope of uacrypto and compares the
