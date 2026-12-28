@@ -438,9 +438,40 @@ func TestSubjectAttributes(t *testing.T) {
 	}
 }
 
-// Two equal letters in a row, the first at the start of a word and the second
-// inside it: each letter has one Latin form wherever it stands.
-func TestMarshalSubjectAttributesDoubledLetters(t *testing.T) {
+func TestPassportTransliteration(t *testing.T) {
+	drfoOID := mustHex(t, "060c2a8624020101010b01040101")
+	serialOID := mustHex(t, "0603550405")
+	for _, tt := range []struct{ series, latin string }{
+		{"СЯ", "SYa"},
+		{"СЄ", "SYe"},
+		{"СЇ", "SYi"},
+		{"СЮ", "SYu"},
+		{"СЙ", "SY"},
+		{"СИ", "SY"},
+		{"ЗГ", "ZH"},
+		{"ЄЯ", "YeYa"},
+		{"ЩЯ", "ShchYa"}, // ЦЗО letter table; IIT EU Sign writes ScYa in a CSR.
+		{"SYa", "SYa"},   // already transliterated by the caller
+	} {
+		t.Run(tt.series, func(t *testing.T) {
+			in, want := tt.series+"123456", tt.latin+"123456"
+			// Check both PrintableStrings on the wire, including their attribute OIDs.
+			attrs := tlv(0x30, tlv(0x30, drfoOID, tlv(0x31, tlv(0x13, []byte(want)))))
+			ext, err := pki.MarshalSubjectAttributes(pki.SubjectAttributes{DRFO: in})
+			if err != nil || !ext.Id.Equal(oidSubjectDirectory) || !bytes.Equal(ext.Value, attrs) {
+				t.Errorf("MarshalSubjectAttributes(%q) = %v %x, %v, want %v %x", in, ext.Id, ext.Value, err, oidSubjectDirectory, attrs)
+			}
+
+			name := tlv(0x30, tlv(0x31, tlv(0x30, serialOID, tlv(0x13, []byte("TINUA-"+want)))))
+			got, err := pki.MarshalName(pkix.Name{SerialNumber: "TINUA-" + in})
+			if err != nil || !bytes.Equal(got, name) {
+				t.Errorf("MarshalName(TINUA-%s) = %x, %v, want %x", in, got, err, name)
+			}
+		})
+	}
+}
+
+func TestMarshalSubjectAttributesTransliteration(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
 		{"єє", "yeye"},
 		{"її", "yiyi"},
@@ -449,6 +480,11 @@ func TestMarshalSubjectAttributesDoubledLetters(t *testing.T) {
 		{"яя", "yaya"},
 		{"Єє", "Yeye"},
 		{"ЯЯ", "YaYa"},
+		{"Ґалаґан", "Galagan"},
+		{"Ольга", "Olha"},
+		{"Мар'їне", "Maryine"},
+		{"Короп’є", "Koropye"},
+		{"Пʼять", "Pyat"},
 	} {
 		t.Run(tt.in, func(t *testing.T) {
 			ext, err := pki.MarshalSubjectAttributes(pki.SubjectAttributes{EDRPOU: tt.in})
