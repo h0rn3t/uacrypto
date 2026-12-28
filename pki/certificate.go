@@ -472,9 +472,9 @@ func ParseSubjectAttributes(cert *x509.Certificate) (SubjectAttributes, error) {
 // extension with the codes of a, DRFO first, as Ukrainian CAs write it, for
 // x509.Certificate.ExtraExtensions. Ukrainian letters in a code, such as the
 // passport series of a person without РНОКПП, are transliterated into Latin
-// by the table of постанова КМУ від 27.01.2010 № 55, as the ЦЗО requires;
-// the result must be a valid PrintableString, and at
-// least one code must be set.
+// letter by letter: each letter has one Latin form wherever it stands, so the
+// result is not the word-based transliteration of постанова КМУ від 27.01.2010
+// № 55. It must be a valid PrintableString, and at least one code must be set.
 func MarshalSubjectAttributes(a SubjectAttributes) (pkix.Extension, error) {
 	var attrs []attribute
 	for _, code := range []struct {
@@ -540,49 +540,36 @@ func MarshalName(name pkix.Name) ([]byte, error) {
 	return asn1.Marshal(rdns)
 }
 
-// ukrainianLatin maps a lowercase Ukrainian letter to its Latin form at the
-// start of a word and elsewhere, by the table of постанова КМУ від 27.01.2010
-// № 55; the soft sign and the apostrophes are dropped.
-var ukrainianLatin = map[rune][2]string{
-	'а': {"a", "a"}, 'б': {"b", "b"}, 'в': {"v", "v"}, 'г': {"h", "h"},
-	'ґ': {"g", "g"}, 'д': {"d", "d"}, 'е': {"e", "e"}, 'є': {"ye", "ie"},
-	'ж': {"zh", "zh"}, 'з': {"z", "z"}, 'и': {"y", "y"}, 'і': {"i", "i"},
-	'ї': {"yi", "i"}, 'й': {"y", "i"}, 'к': {"k", "k"}, 'л': {"l", "l"},
-	'м': {"m", "m"}, 'н': {"n", "n"}, 'о': {"o", "o"}, 'п': {"p", "p"},
-	'р': {"r", "r"}, 'с': {"s", "s"}, 'т': {"t", "t"}, 'у': {"u", "u"},
-	'ф': {"f", "f"}, 'х': {"kh", "kh"}, 'ц': {"ts", "ts"}, 'ч': {"ch", "ch"},
-	'ш': {"sh", "sh"}, 'щ': {"shch", "shch"}, 'ю': {"yu", "iu"}, 'я': {"ya", "ia"},
-	'ь': {}, '\'': {}, '’': {}, 'ʼ': {},
+// ukrainianLatin maps a lowercase Ukrainian letter to its Latin form; the soft
+// sign and the apostrophes are dropped.
+var ukrainianLatin = map[rune]string{
+	'а': "a", 'б': "b", 'в': "v", 'г': "h",
+	'ґ': "g", 'д': "d", 'е': "e", 'є': "ye",
+	'ж': "zh", 'з': "z", 'и': "y", 'і': "i",
+	'ї': "yi", 'й': "y", 'к': "k", 'л': "l",
+	'м': "m", 'н': "n", 'о': "o", 'п': "p",
+	'р': "r", 'с': "s", 'т': "t", 'у': "u",
+	'ф': "f", 'х': "kh", 'ц': "ts", 'ч': "ch",
+	'ш': "sh", 'щ': "shch", 'ю': "yu", 'я': "ya",
+	'ь': "", '\'': "", '’': "", 'ʼ': "",
 }
 
-// transliterate replaces the Ukrainian letters of s with Latin ones by the
-// table of постанова КМУ від 27.01.2010 № 55, which the ЦЗО requires for
-// PrintableString values (czo.gov.ua/translit): "зг" becomes "zgh", and an
-// uppercase letter starts its Latin form with a capital, as in Zh. Other
-// characters are kept.
+// transliterate replaces each Ukrainian letter of s with its Latin form in
+// ukrainianLatin, whatever the letters around it. An uppercase letter starts
+// its Latin form with a capital, as in Zh. Other characters are kept.
 func transliterate(s string) string {
 	var b strings.Builder
-	var prev rune // the previous character in lowercase, 0 at the start
 	for _, r := range s {
 		lower := unicode.ToLower(r)
-		forms, ok := ukrainianLatin[lower]
+		latin, ok := ukrainianLatin[lower]
 		if !ok {
 			b.WriteRune(r)
-			prev = lower
 			continue
-		}
-		latin := forms[1]
-		switch {
-		case lower == 'г' && prev == 'з':
-			latin = "gh"
-		case !unicode.IsLetter(prev) && !strings.ContainsRune("'’ʼ", prev):
-			latin = forms[0] // the start of a word; an apostrophe is inside one
 		}
 		if r != lower && latin != "" {
 			latin = strings.ToUpper(latin[:1]) + latin[1:]
 		}
 		b.WriteString(latin)
-		prev = lower
 	}
 	return b.String()
 }
