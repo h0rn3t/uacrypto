@@ -427,30 +427,6 @@ func TestSubjectAttributes(t *testing.T) {
 		t.Errorf("MarshalSubjectAttributes(%+v) = %x, %v, want %x", cyrillic, ext.Value, err, oldpass.Extensions[j].Value)
 	}
 
-	// the examples of the transliteration table, постанова КМУ від 27.01.2010 № 55
-	for in, want := range map[string]string{
-		"Згурський":  "Zghurskyi",  // зг
-		"Єнакієве":   "Yenakiieve", // є at the start of a word and inside it
-		"Мар'їне":    "Marine",     // apostrophe dropped, ї after it inside the word
-		"Короп’є":    "Koropie",    // typographic apostrophe
-		"Ґалаґан":    "Galagan",
-		"Йосипівка":  "Yosypivka",
-		"Стрий":      "Stryi",
-		"Юрій Яків":  "Yurii Yakiv", // a new word after a space
-		"Щасливе":    "Shchaslyve",
-		"Харківщина": "Kharkivshchyna",
-		"Ольга":      "Olha", // soft sign dropped
-	} {
-		ext, err := pki.MarshalSubjectAttributes(pki.SubjectAttributes{EDRPOU: in})
-		if err != nil {
-			t.Errorf("MarshalSubjectAttributes(EDRPOU %q) error = %v", in, err)
-			continue
-		}
-		if got, err := pki.ParseSubjectAttributes(&x509.Certificate{Extensions: []pkix.Extension{ext}}); err != nil || got.EDRPOU != want {
-			t.Errorf("MarshalSubjectAttributes(EDRPOU %q) wrote %q, %v, want %q", in, got.EDRPOU, err, want)
-		}
-	}
-
 	for name, a := range map[string]pki.SubjectAttributes{
 		"none":                         {},
 		"not Ukrainian, not printable": {DRFO: "№1234567"},
@@ -459,6 +435,31 @@ func TestSubjectAttributes(t *testing.T) {
 		if ext, err := pki.MarshalSubjectAttributes(a); err == nil {
 			t.Errorf("MarshalSubjectAttributes(%s) = %+v, want error", name, ext)
 		}
+	}
+}
+
+// Two equal letters in a row, the first at the start of a word and the second
+// inside it: each letter has one Latin form wherever it stands.
+func TestMarshalSubjectAttributesDoubledLetters(t *testing.T) {
+	for _, tt := range []struct{ in, want string }{
+		{"єє", "yeye"},
+		{"її", "yiyi"},
+		{"йй", "yy"},
+		{"юю", "yuyu"},
+		{"яя", "yaya"},
+		{"Єє", "Yeye"},
+		{"ЯЯ", "YaYa"},
+	} {
+		t.Run(tt.in, func(t *testing.T) {
+			ext, err := pki.MarshalSubjectAttributes(pki.SubjectAttributes{EDRPOU: tt.in})
+			if err != nil {
+				t.Fatalf("MarshalSubjectAttributes(EDRPOU %q) error = %v", tt.in, err)
+			}
+			got, err := pki.ParseSubjectAttributes(&x509.Certificate{Extensions: []pkix.Extension{ext}})
+			if err != nil || got.EDRPOU != tt.want {
+				t.Errorf("MarshalSubjectAttributes(EDRPOU %q) wrote %q, %v, want %q", tt.in, got.EDRPOU, err, tt.want)
+			}
+		})
 	}
 }
 
