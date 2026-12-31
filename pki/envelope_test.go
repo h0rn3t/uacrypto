@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"io"
 	"math/big"
 	"slices"
@@ -541,5 +542,109 @@ func TestDecryptEnvelopedDataMalformed(t *testing.T) {
 				t.Errorf("DecryptEnvelopedData(%s) = %q, want error", tt.name, got)
 			}
 		})
+	}
+}
+
+// deviceKey is a key that does not leave its device: it agrees on secrets
+// only, and counts them.
+type deviceKey struct {
+	key    *dstu4145.PrivateKey
+	calls  int
+	err    error // returned along with the secret
+	cut    int   // bytes missing from the secret
+	secret []byte
+}
+
+func (d *deviceKey) Public() *dstu4145.PublicKey { return d.key.Public() }
+
+func (d *deviceKey) ECDH(remote *dstu4145.PublicKey) ([]byte, error) {
+	d.calls++
+	secret, err := d.key.ECDH(remote)
+	if err != nil {
+		return nil, err
+	}
+	d.secret = secret[d.cut:]
+	return d.secret, d.err
+}
+
+func (d *deviceKey) ECDHStandard(*dstu4145.PublicKey) ([]byte, error) {
+	return nil, errors.ErrUnsupported
+}
+
+func TestOpenEnvelopedData(t *testing.T) {
+	sender := newEnvelopeParty(t, 6, "відправник")
+	same := newEnvelopeParty(t, 6, "одержувач")
+	other := newEnvelopeParty(t, 9, "на іншій кривій")
+	content := []byte("конверт")
+	der, err := pki.EncryptEnvelopedData(rand.Reader, content, sender.key, sender.cert, []*x509.Certificate{same.cert, other.cert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name       string
+		to         envelopeParty
+		wantSender *x509.Certificate
+	}{
+		{"static key of the sender", same, sender.cert},
+		{"ephemeral key", other, nil},
+	} {
+		device := &deviceKey{key: tt.to.key}
+		env, err := pki.OpenEnvelopedData(der, device, tt.to.cert, []*x509.Certificate{sender.cert})
+		if err != nil {
+			t.Fatalf("OpenEnvelopedData(%s) error = %v", tt.name, err)
+		}
+		if !bytes.Equal(env.Content, content) || !env.ContentType.Equal(asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 1}) || device.calls != 1 {
+			t.Errorf("OpenEnvelopedData(%s) = %q of type %v after %d agreements, want %q of type data after 1", tt.name, env.Content, env.ContentType, device.calls, content)
+		}
+		if env.Sender != tt.wantSender {
+			t.Errorf("OpenEnvelopedData(%s) sender = %v, want %v", tt.name, env.Sender, tt.wantSender)
+		}
+	}
+
+	failed := errors.New("device removed")
+	device := &deviceKey{key: same.key, err: failed}
+	if _, err := pki.OpenEnvelopedData(der, device, same.cert, []*x509.Certificate{sender.cert}); !errors.Is(err, failed) {
+		t.Errorf("OpenEnvelopedData(failing device) error = %v, want %v", err, failed)
+	}
+	if len(device.secret) == 0 || !bytes.Equal(device.secret, make([]byte, len(device.secret))) {
+		t.Errorf("OpenEnvelopedData(failing device) left the shared secret of %d bytes in memory", len(device.secret))
+	}
+	if _, err := pki.OpenEnvelopedData(der, &deviceKey{key: same.key, cut: 1}, same.cert, []*x509.Certificate{sender.cert}); err == nil {
+		t.Error("OpenEnvelopedData(secret one byte short) error = nil, want an error")
+	}
+	// UAPKI envelopes without the cofactor need the other agreement
+	key, cert := uapkiRecipient(t)
+	if _, err := pki.OpenEnvelopedData(readTestdata(t, "uapki-kupyna-kalyna-8.der"), &deviceKey{key: key}, cert, nil); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("OpenEnvelopedData(device without ECDHStandard) error = %v, want ErrUnsupported", err)
+	}
+}
+
+func TestEncryptEnvelopedDataKeyID(t *testing.T) {
+	sender := newEnvelopeParty(t, 6, "відправник")
+	recipient := newEnvelopeParty(t, 6, "одержувач")
+	content := []byte("конверт")
+	der, err := pki.EncryptEnvelopedDataKeyID(rand.Reader, content, sender.key, sender.cert, []*x509.Certificate{recipient.cert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// [0] { OCTET STRING } as the IIT library writes it with
+	// EU_RECIPIENT_APPEND_TYPE_BY_KEY_ID
+	want := append(mustHex(t, "a0220420"), recipient.cert.SubjectKeyId...)
+	editEnvelope(t, der, func(_ *testEnvelope, kari *testKARI) {
+		if got := kari.RecipientEncryptedKeys[0].RID.FullBytes; !bytes.Equal(got, want) {
+			t.Errorf("EncryptEnvelopedDataKeyID() recipient = %x, want %x", got, want)
+		}
+	})
+	got, err := pki.DecryptEnvelopedData(der, recipient.key, recipient.cert, []*x509.Certificate{sender.cert})
+	if err != nil || !bytes.Equal(got, content) {
+		t.Errorf("DecryptEnvelopedData(recipient by key ID) = %q, %v, want %q", got, err, content)
+	}
+	if _, err := pki.DecryptEnvelopedData(der, sender.key, sender.cert, []*x509.Certificate{sender.cert}); err == nil {
+		t.Error("DecryptEnvelopedData(not a recipient) error = nil, want an error")
+	}
+	noID := *recipient.cert
+	noID.SubjectKeyId = nil
+	if _, err := pki.EncryptEnvelopedDataKeyID(rand.Reader, content, sender.key, sender.cert, []*x509.Certificate{&noID}); err == nil {
+		t.Error("EncryptEnvelopedDataKeyID(certificate without a key identifier) error = nil, want an error")
 	}
 }

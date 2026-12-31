@@ -20,6 +20,7 @@ import (
 
 var (
 	oidTSTInfo            = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}
+	oidContentTimeStamp   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 20}
 	oidSignatureTimeStamp = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 2, 14}
 )
 
@@ -60,7 +61,15 @@ type tstInfo struct {
 // is not checked against any trust anchor: check it with VerifyCertificate at
 // TimeStamp.Time, or a forged token can move the time of a signature.
 func VerifyTimeStamp(token, data []byte) (*TimeStamp, error) {
-	ts, _, err := verifyTimeStamp(token, data, nil)
+	return VerifyTimeStampWithCertificates(token, data, nil)
+}
+
+// VerifyTimeStampWithCertificates is VerifyTimeStamp that looks the TSA
+// certificate up in certs too, for tokens that leave it out, as those in IIT
+// signatures do: pass the CA certificates (CACertificates.p7b of the ЦЗО).
+// Signer.ContentTimeStampToken is verified with it over the signed content.
+func VerifyTimeStampWithCertificates(token, data []byte, certs []*x509.Certificate) (*TimeStamp, error) {
+	ts, _, err := verifyTimeStamp(token, data, certs)
 	return ts, err
 }
 
@@ -177,7 +186,9 @@ func post(ctx context.Context, client *http.Client, server, url, contentType str
 	if err != nil {
 		return nil, fmt.Errorf("pki: %s request: %w", server, err)
 	}
-	req.Header.Set("Content-Type", contentType)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}

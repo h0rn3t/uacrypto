@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/h0rn3t/uacrypto/dstu4145"
@@ -30,6 +31,12 @@ var (
 	oidSubjectDirectoryAttributes = asn1.ObjectIdentifier{2, 5, 29, 9}
 	oidDRFO                       = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 11, 1, 4, 1, 1}
 	oidEDRPOU                     = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 11, 1, 4, 2, 1}
+	oidNBUCode                    = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 11, 1, 4, 3, 1}
+	oidSPFMCode                   = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 11, 1, 4, 4, 1}
+	oidOrganizationCode           = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 11, 1, 4, 5, 1}
+	oidUnitCode                   = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 11, 1, 4, 6, 1}
+	oidUserCode                   = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 11, 1, 4, 7, 1}
+	oidPrivateKeyUsagePeriod      = asn1.ObjectIdentifier{2, 5, 29, 16}
 
 	oidAuthorityKeyIdentifier = asn1.ObjectIdentifier{2, 5, 29, 35}
 	oidSubjectInfoAccess      = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 1, 11}
@@ -436,11 +443,33 @@ func ParseCertificateBundle(der []byte) ([]*x509.Certificate, error) {
 type SubjectAttributes struct {
 	DRFO   string // РНОКПП, the taxpayer number of a person in the ДРФО register
 	EDRPOU string // the ЄДРПОУ code of a legal entity
+
+	NBU              string // the code of a bank given by the НБУ
+	SPFM             string // the code of a subject of financial monitoring (СПФМ)
+	OrganizationCode string // the code of the organization at its CA
+	UnitCode         string // the code of the organizational unit
+	UserCode         string // the code of the user in the organization
 }
 
-// ParseSubjectAttributes returns the DRFO and EDRPOU codes in the
+// codes returns the codes of a with their attribute types, in the order in
+// which MarshalSubjectAttributes writes them.
+func (a *SubjectAttributes) codes() []subjectCode {
+	return []subjectCode{
+		{oidDRFO, &a.DRFO}, {oidEDRPOU, &a.EDRPOU}, {oidNBUCode, &a.NBU}, {oidSPFMCode, &a.SPFM},
+		{oidOrganizationCode, &a.OrganizationCode}, {oidUnitCode, &a.UnitCode}, {oidUserCode, &a.UserCode},
+	}
+}
+
+type subjectCode struct {
+	oid   asn1.ObjectIdentifier
+	value *string
+}
+
+// ParseSubjectAttributes returns the registration codes in the
 // subjectDirectoryAttributes extension of cert, the zero value when it has
 // none. Other attributes are skipped; of several values the first is taken.
+// DRFO or EDRPOU that is not a string is an error; another code that is not one
+// is left empty.
 func ParseSubjectAttributes(cert *x509.Certificate) (SubjectAttributes, error) {
 	var a SubjectAttributes
 	i := slices.IndexFunc(cert.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(oidSubjectDirectoryAttributes) })
@@ -451,17 +480,14 @@ func ParseSubjectAttributes(cert *x509.Certificate) (SubjectAttributes, error) {
 	if err := unmarshal(cert.Extensions[i].Value, &attrs); err != nil {
 		return a, fmt.Errorf("pki: subjectDirectoryAttributes: %w", err)
 	}
+	codes := a.codes()
 	for _, attr := range attrs {
-		var code *string
-		switch {
-		case attr.Type.Equal(oidDRFO):
-			code = &a.DRFO
-		case attr.Type.Equal(oidEDRPOU):
-			code = &a.EDRPOU
-		default:
+		i := slices.IndexFunc(codes, func(c subjectCode) bool { return c.oid.Equal(attr.Type) })
+		if i < 0 {
 			continue
 		}
-		if _, err := asn1.Unmarshal(attr.Values.Bytes, code); err != nil {
+		_, err := asn1.Unmarshal(attr.Values.Bytes, codes[i].value)
+		if err != nil && (attr.Type.Equal(oidDRFO) || attr.Type.Equal(oidEDRPOU)) {
 			return SubjectAttributes{}, fmt.Errorf("pki: subject attribute %v: %w", attr.Type, err)
 		}
 	}
@@ -469,22 +495,20 @@ func ParseSubjectAttributes(cert *x509.Certificate) (SubjectAttributes, error) {
 }
 
 // MarshalSubjectAttributes returns the non-critical subjectDirectoryAttributes
-// extension with the codes of a, DRFO first, as Ukrainian CAs write it, for
-// x509.Certificate.ExtraExtensions. Ukrainian letters in a code, such as the
-// passport series of a person without РНОКПП, are transliterated into Latin
-// letter by letter: each letter has one Latin form wherever it stands, so the
-// result is not the word-based transliteration of постанова КМУ від 27.01.2010
-// № 55. It must be a valid PrintableString, and at least one code must be set.
+// extension with the codes of a in the order of its fields, as Ukrainian CAs
+// write DRFO and EDRPOU, for x509.Certificate.ExtraExtensions. Ukrainian
+// letters in a code, such as the passport series of a person without РНОКПП,
+// are transliterated into Latin letter by letter: each letter has one Latin
+// form wherever it stands, so the result is not the word-based transliteration
+// of постанова КМУ від 27.01.2010 № 55. It must be a valid PrintableString, and
+// at least one code must be set.
 func MarshalSubjectAttributes(a SubjectAttributes) (pkix.Extension, error) {
 	var attrs []attribute
-	for _, code := range []struct {
-		oid   asn1.ObjectIdentifier
-		value string
-	}{{oidDRFO, a.DRFO}, {oidEDRPOU, a.EDRPOU}} {
-		if code.value == "" {
+	for _, code := range a.codes() {
+		if *code.value == "" {
 			continue
 		}
-		v, err := asn1.MarshalWithParams(transliterate(code.value), "printable")
+		v, err := asn1.MarshalWithParams(transliterate(*code.value), "printable")
 		if err != nil {
 			return pkix.Extension{}, fmt.Errorf("pki: subject attribute %v: %w", code.oid, err)
 		}
@@ -498,6 +522,40 @@ func MarshalSubjectAttributes(a SubjectAttributes) (pkix.Extension, error) {
 		return pkix.Extension{}, fmt.Errorf("pki: subjectDirectoryAttributes: %w", err)
 	}
 	return pkix.Extension{Id: oidSubjectDirectoryAttributes, Value: value}, nil
+}
+
+// ParsePrivateKeyUsagePeriod returns the time in which the private key of
+// cert may sign, from the privateKeyUsagePeriod extension (RFC 3280,
+// 4.2.1.4), often shorter than the validity of the certificate. A time that
+// the extension leaves out, or both without the extension, is zero.
+// VerifyCertificate does not check the period.
+func ParsePrivateKeyUsagePeriod(cert *x509.Certificate) (notBefore, notAfter time.Time, err error) {
+	i := slices.IndexFunc(cert.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(oidPrivateKeyUsagePeriod) })
+	if i < 0 {
+		return time.Time{}, time.Time{}, nil
+	}
+	var fields []asn1.RawValue
+	if err := unmarshal(cert.Extensions[i].Value, &fields); err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("pki: privateKeyUsagePeriod: %w", err)
+	}
+	for _, f := range fields {
+		if f.Class != asn1.ClassContextSpecific || f.Tag > 1 {
+			return time.Time{}, time.Time{}, errors.New("pki: privateKeyUsagePeriod holds more than two times")
+		}
+		// the tags are IMPLICIT in the RFC; Ukrainian CAs write them EXPLICIT
+		params := fmt.Sprintf("generalized,tag:%d", f.Tag)
+		if f.IsCompound {
+			params += ",explicit"
+		}
+		t := &notBefore
+		if f.Tag == 1 {
+			t = &notAfter
+		}
+		if _, err := asn1.UnmarshalWithParams(f.FullBytes, t, params); err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("pki: privateKeyUsagePeriod: %w", err)
+		}
+	}
+	return notBefore, notAfter, nil
 }
 
 // MarshalName returns name as the DER Name of a certificate subject in the

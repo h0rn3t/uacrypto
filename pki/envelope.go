@@ -91,6 +91,19 @@ type issuerAndSerialNumber struct {
 // EncryptEnvelopedData fails if key does not belong to cert or a recipient
 // has no DSTU 4145 key.
 func EncryptEnvelopedData(random io.Reader, content []byte, key *dstu4145.PrivateKey, cert *x509.Certificate, recipients []*x509.Certificate) ([]byte, error) {
+	return encryptEnvelopedData(random, content, key, cert, recipients, false)
+}
+
+// EncryptEnvelopedDataKeyID is EncryptEnvelopedData that names every recipient
+// by the subject key identifier of its certificate, as IIT does with
+// EU_RECIPIENT_APPEND_TYPE_BY_KEY_ID, and not by issuer and serial number: a
+// recipient then also decrypts with a renewed certificate of the same key. A
+// recipient certificate without the identifier is an error.
+func EncryptEnvelopedDataKeyID(random io.Reader, content []byte, key *dstu4145.PrivateKey, cert *x509.Certificate, recipients []*x509.Certificate) ([]byte, error) {
+	return encryptEnvelopedData(random, content, key, cert, recipients, true)
+}
+
+func encryptEnvelopedData(random io.Reader, content []byte, key *dstu4145.PrivateKey, cert *x509.Certificate, recipients []*x509.Certificate, byKeyID bool) ([]byte, error) {
 	if len(recipients) == 0 {
 		return nil, errors.New("pki: EnvelopedData without recipients")
 	}
@@ -114,7 +127,7 @@ func EncryptEnvelopedData(random io.Reader, content []byte, key *dstu4145.Privat
 	var ed envelopedData
 	ed.Version = 2
 	for _, r := range recipients {
-		ri, err := keyAgreeRecipient(random, key, cert, r, cek)
+		ri, err := keyAgreeRecipient(random, key, cert, r, cek, byKeyID)
 		if err != nil {
 			return nil, fmt.Errorf("pki: recipient %s: %w", r.Subject, err)
 		}
@@ -153,7 +166,8 @@ func (ed *envelopedData) marshal() ([]byte, error) {
 
 // keyAgreeRecipient returns the KeyAgreeRecipientInfo that wraps cek for
 // recipient, agreed with key of cert or, on another curve, an ephemeral key.
-func keyAgreeRecipient(random io.Reader, key *dstu4145.PrivateKey, cert, recipient *x509.Certificate, cek []byte) (asn1.RawValue, error) {
+// byKeyID names recipient by its subject key identifier.
+func keyAgreeRecipient(random io.Reader, key *dstu4145.PrivateKey, cert, recipient *x509.Certificate, cek []byte, byKeyID bool) (asn1.RawValue, error) {
 	pub, err := ParsePublicKey(recipient.RawSubjectPublicKeyInfo)
 	if err != nil {
 		return asn1.RawValue{}, err
@@ -209,11 +223,17 @@ func keyAgreeRecipient(random io.Reader, key *dstu4145.PrivateKey, cert, recipie
 		UKM:                    ukm,
 		KeyEncryptionAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidDHCofactorGOST34311KDF, Parameters: asn1.RawValue{FullBytes: wrapAlg}},
 	}
-	return kari.marshal(recipient, wrapped)
+	return kari.marshal(recipient, wrapped, byKeyID)
 }
 
-func (kari *keyAgreeRecipientInfo) marshal(recipient *x509.Certificate, wrapped []byte) (asn1.RawValue, error) {
+func (kari *keyAgreeRecipientInfo) marshal(recipient *x509.Certificate, wrapped []byte, byKeyID bool) (asn1.RawValue, error) {
 	rid, err := asn1.Marshal(issuerAndSerialNumber{asn1.RawValue{FullBytes: recipient.RawIssuer}, recipient.SerialNumber})
+	if byKeyID {
+		if len(recipient.SubjectKeyId) == 0 {
+			return asn1.RawValue{}, errors.New("the certificate has no subject key identifier")
+		}
+		rid, err = asn1.MarshalWithParams(struct{ KeyID []byte }{recipient.SubjectKeyId}, "tag:0") // RecipientKeyIdentifier
+	}
 	if err != nil {
 		return asn1.RawValue{}, fmt.Errorf("recipient identifier: %w", err)
 	}
@@ -245,6 +265,44 @@ func (kari *keyAgreeRecipientInfo) marshal(recipient *x509.Certificate, wrapped 
 // does not match its MAC, because key is not the key of cert or the envelope
 // was damaged, is an error; the content itself carries no MAC.
 func DecryptEnvelopedData(der []byte, key *dstu4145.PrivateKey, cert *x509.Certificate, certs []*x509.Certificate) ([]byte, error) {
+	env, err := OpenEnvelopedData(der, key, cert, certs)
+	if err != nil {
+		return nil, err
+	}
+	return env.Content, nil
+}
+
+// A KeyAgreer agrees on shared secrets with a DSTU 4145 key that it need not
+// give out: a *dstu4145.PrivateKey, or a key inside an HSM, such as
+// KeyAgreer of the hsm module. Its methods are those of
+// dstu4145.PrivateKey and return the x coordinate of the shared point,
+// big-endian over the byte length of the field: ECDH with the cofactor,
+// ECDHStandard without it. Envelopes of IIT and cryptonite need ECDH alone, so
+// a device without the other returns an error from it.
+//
+// The secret opens the one envelope it was agreed for; the package erases it
+// after use.
+type KeyAgreer interface {
+	Public() *dstu4145.PublicKey
+	ECDH(remote *dstu4145.PublicKey) ([]byte, error)
+	ECDHStandard(remote *dstu4145.PublicKey) ([]byte, error)
+}
+
+// An Envelope is an opened EnvelopedData.
+type Envelope struct {
+	Content     []byte
+	ContentType asn1.ObjectIdentifier // of Content: data as a rule, or signed data
+	// Sender is the certificate whose key encrypted the content key, nil when
+	// the sender used an ephemeral key. Anyone who knows the certificate can
+	// name it, but the content key only matches with the private key of Sender
+	// or that of the recipient. It is not checked against any trust anchor and
+	// does not replace a signature.
+	Sender *x509.Certificate
+}
+
+// OpenEnvelopedData is DecryptEnvelopedData that also tells the sender and
+// takes a key which need not be in memory. An error of key is wrapped.
+func OpenEnvelopedData(der []byte, key KeyAgreer, cert *x509.Certificate, certs []*x509.Certificate) (*Envelope, error) {
 	der, err := toDER(der)
 	if err != nil {
 		return nil, err
@@ -301,7 +359,7 @@ func DecryptEnvelopedData(der []byte, key *dstu4145.PrivateKey, cert *x509.Certi
 	if err != nil {
 		return nil, err
 	}
-	sender, err := originatorKey(kari.Originator, key.Public().Curve(), append(pool, certs...))
+	sender, senderCert, err := originatorKey(kari.Originator, key.Public().Curve(), append(pool, certs...))
 	if err != nil {
 		return nil, fmt.Errorf("pki: originator: %w", err)
 	}
@@ -336,14 +394,20 @@ func DecryptEnvelopedData(der []byte, key *dstu4145.PrivateKey, cert *x509.Certi
 			encrypted = append(encrypted, chunk...)
 		}
 	}
+	env := &Envelope{ContentType: eci.ContentType, Sender: senderCert}
 	if eci.Algorithm.Algorithm.Equal(oidKalyna256CFB) {
-		return decryptKalynaContent(eci.Algorithm.Parameters.FullBytes, cek, encrypted)
+		env.Content, err = decryptKalynaContent(eci.Algorithm.Parameters.FullBytes, cek, encrypted)
+	} else {
+		var params gost28147Params
+		if err := unmarshal(eci.Algorithm.Parameters.FullBytes, &params); err != nil {
+			return nil, fmt.Errorf("pki: GOST 28147-89 parameters: %w", err)
+		}
+		env.Content, err = gost28147Decrypt(eci.Algorithm.Algorithm, params, cek, encrypted)
 	}
-	var params gost28147Params
-	if err := unmarshal(eci.Algorithm.Parameters.FullBytes, &params); err != nil {
-		return nil, fmt.Errorf("pki: GOST 28147-89 parameters: %w", err)
+	if err != nil {
+		return nil, err
 	}
-	return gost28147Decrypt(eci.Algorithm.Algorithm, params, cek, encrypted)
+	return env, nil
 }
 
 // findKeyAgreeRecipient returns the KeyAgreeRecipientInfo of infos with a
@@ -378,45 +442,46 @@ func findKeyAgreeRecipient(infos []asn1.RawValue, cert *x509.Certificate) (*keyA
 
 // originatorKey returns the sender's public key of the [0] EXPLICIT
 // OriginatorIdentifierOrKey wrapper: an ephemeral key on curve, or the key
-// of the certificate of pool that it names.
-func originatorKey(wrapper asn1.RawValue, curve *dstu4145.Curve, pool []*x509.Certificate) (*dstu4145.PublicKey, error) {
+// of the certificate of pool that it names, which it returns too.
+func originatorKey(wrapper asn1.RawValue, curve *dstu4145.Curve, pool []*x509.Certificate) (*dstu4145.PublicKey, *x509.Certificate, error) {
 	var id asn1.RawValue
 	if err := unmarshal(wrapper.Bytes, &id); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if id.Class != asn1.ClassContextSpecific || id.Tag != 1 {
 		cert, err := findCertificate(id, pool)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		pub, err := ParsePublicKey(cert.RawSubjectPublicKeyInfo)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return pub.Key, nil
+		return pub.Key, cert, nil
 	}
 
 	var opk originatorPublicKey
 	if _, err := asn1.UnmarshalWithParams(id.FullBytes, &opk, "tag:1"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	littleEndian, onb, ok := dstuKeyAlgorithm(opk.Algorithm.Algorithm)
 	if !ok || onb != curve.IsONB() {
-		return nil, fmt.Errorf("key algorithm %v: %w", opk.Algorithm.Algorithm, x509.ErrUnsupportedAlgorithm)
+		return nil, nil, fmt.Errorf("key algorithm %v: %w", opk.Algorithm.Algorithm, x509.ErrUnsupportedAlgorithm)
 	}
 	var point []byte
 	if err := unmarshal(opk.PublicKey.RightAlign(), &point); err != nil {
-		return nil, fmt.Errorf("public key: %w", err)
+		return nil, nil, fmt.Errorf("public key: %w", err)
 	}
 	if littleEndian {
 		slices.Reverse(point)
 	}
-	return dstu4145.ParsePublicKey(curve, point)
+	pub, err := dstu4145.ParsePublicKey(curve, point)
+	return pub, nil, err
 }
 
 // envelopeKEK returns the key encryption key that key and remote agree on
 // with ukm under dhSinglePass-cofactorDH-gost34311kdf (see deriveEnvelopeKEK).
-func envelopeKEK(key *dstu4145.PrivateKey, remote *dstu4145.PublicKey, ukm []byte) ([]byte, error) {
+func envelopeKEK(key KeyAgreer, remote *dstu4145.PublicKey, ukm []byte) ([]byte, error) {
 	return deriveEnvelopeKEK(key, remote, ukm, oidDHCofactorGOST34311KDF, oidGOST28147Wrap)
 }
 
@@ -428,7 +493,7 @@ func envelopeKEK(key *dstu4145.PrivateKey, remote *dstu4145.PublicKey, ukm []byt
 // h·d·Q, x without leading zero bytes (iso15946_generate_secretc of
 // cryptonite); for the cofactor and standard dstu7564kdf of UAPKI it is
 // Kupyna-256 over h·d·Q or d·Q, x over the full byte length of the field.
-func deriveEnvelopeKEK(key *dstu4145.PrivateKey, remote *dstu4145.PublicKey, ukm []byte, kdf, wrap asn1.ObjectIdentifier) ([]byte, error) {
+func deriveEnvelopeKEK(key KeyAgreer, remote *dstu4145.PublicKey, ukm []byte, kdf, wrap asn1.ObjectIdentifier) ([]byte, error) {
 	var (
 		agree    func(*dstu4145.PublicKey) ([]byte, error)
 		h        hash.Hash
@@ -445,10 +510,13 @@ func deriveEnvelopeKEK(key *dstu4145.PrivateKey, remote *dstu4145.PublicKey, ukm
 		return nil, fmt.Errorf("pki: key agreement %v: %w", kdf, x509.ErrUnsupportedAlgorithm)
 	}
 	zx, err := agree(remote)
+	defer clear(zx) // also when a device returns it with an error
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	defer clear(zx)
+	if want := (remote.Curve().Params().M + 7) / 8; len(zx) != want {
+		return nil, fmt.Errorf("pki: shared secret of %d bytes, want %d", len(zx), want)
+	}
 	sharedInfo, err := asn1.Marshal(struct {
 		KeyInfo     pkix.AlgorithmIdentifier
 		EntityInfo  []byte `asn1:"optional,explicit,tag:0"`

@@ -8,6 +8,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"time"
 
@@ -80,47 +81,87 @@ func hashOf(alg asn1.ObjectIdentifier, data []byte) (otherHash, error) {
 // is checked at the OCSP server it names. signed may be DER or BER; the
 // result is DER.
 func AddValidationData(ctx context.Context, signed []byte, certs []*x509.Certificate, ocsp *OCSPClient) ([]byte, error) {
+	out, _, err := addValidationData(ctx, signed, certs, ocsp, formXLongFull)
+	return out, err
+}
+
+// AddSignerValidationData is AddValidationData that asks about the signer
+// certificates alone, as IIT writes CAdES-X Long without "full CA data": the
+// CA certificates are all there, but revocationValues holds the response
+// about the signer only, and the references for the CAs are empty. The status
+// of the CAs is left to the verifier.
+func AddSignerValidationData(ctx context.Context, signed []byte, certs []*x509.Certificate, ocsp *OCSPClient) ([]byte, error) {
+	out, _, err := addValidationData(ctx, signed, certs, ocsp, formXLong)
+	return out, err
+}
+
+// AddValidationReferences turns CAdES-T into CAdES-C (RFC 5126, 6.2.1): it
+// collects what AddValidationData does, but adds only the references,
+// completeCertificateRefs and completeRevocationRefs. The signature needs the
+// values to be verified later, so keep the CA certificates and responses, the
+// OCSP responses it refers to, signer by signer and from the signer
+// certificate up: OCSPResponse.Raw is the form to store.
+func AddValidationReferences(ctx context.Context, signed []byte, certs []*x509.Certificate, ocsp *OCSPClient) (cadesC []byte, responses []*OCSPResponse, err error) {
+	return addValidationData(ctx, signed, certs, ocsp, formC)
+}
+
+// longTermForm is which of the CAdES forms with validation data to write.
+type longTermForm int
+
+const (
+	formC         longTermForm = iota // the references alone
+	formXLong                         // the values, OCSP about the signer only
+	formXLongFull                     // the values, OCSP about the CAs too
+)
+
+func addValidationData(ctx context.Context, signed []byte, certs []*x509.Certificate, ocsp *OCSPClient, form longTermForm) ([]byte, []*OCSPResponse, error) {
 	sd, err := parseSignedData(signed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pool, err := sd.certificates()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var responses []*OCSPResponse
 	pool = append(pool, certs...)
 	for i := range sd.SignerInfos {
 		si := &sd.SignerInfos[i]
 		attrs, err := parseAttributes(si.UnsignedAttrs)
 		if err != nil {
-			return nil, fmt.Errorf("pki: signer %d unsigned attributes: %w", i, err)
+			return nil, nil, fmt.Errorf("pki: signer %d unsigned attributes: %w", i, err)
 		}
 		has := func(oid asn1.ObjectIdentifier) bool {
 			return slices.ContainsFunc(attrs, func(a attribute) bool { return a.Type.Equal(oid) })
 		}
 		if !has(oidSignatureTimeStamp) {
-			return nil, fmt.Errorf("pki: signer %d has no signature time-stamp: add it with AddSignatureTimeStamp", i)
+			return nil, nil, fmt.Errorf("pki: signer %d has no signature time-stamp: add it with AddSignatureTimeStamp", i)
 		}
-		if has(oidCertValues) || has(oidRevocationValues) {
-			return nil, fmt.Errorf("pki: signer %d already has validation data", i)
+		if has(oidCertValues) || has(oidRevocationValues) || has(oidCertificateRefs) || has(oidRevocationRefs) {
+			return nil, nil, fmt.Errorf("pki: signer %d already has validation data", i)
 		}
 		cert, err := findCertificate(si.SID, pool)
 		if err != nil {
-			return nil, fmt.Errorf("pki: signer %d: %w", i, err)
+			return nil, nil, fmt.Errorf("pki: signer %d: %w", i, err)
 		}
 		path, err := certificatePath(cert, pool)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		long, err := validationData(ctx, path, ocsp, si.DigestAlgorithm.Algorithm)
+		long, asked, err := validationData(ctx, path, ocsp, si.DigestAlgorithm.Algorithm, form)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		responses = append(responses, asked...)
 		if err := si.setUnsignedAttrs(append(attrs, long...)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return sd.marshal()
+	out, err := sd.marshal()
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, responses, nil
 }
 
 // goodStatus returns an error unless resp says cert is good.
@@ -136,30 +177,36 @@ func goodStatus(resp *OCSPResponse, cert *x509.Certificate) error {
 	return fmt.Errorf("OCSP status %d of certificate %s", resp.Status, cert.Subject)
 }
 
-// validationData asks ocsp about every certificate of path but the root and
-// returns the CAdES-X Long attributes with references hashed by alg. The
-// responder is the issuer or carried in its response, so certValues holds
-// the CAs of the path only.
-func validationData(ctx context.Context, path []*x509.Certificate, ocsp *OCSPClient, alg asn1.ObjectIdentifier) ([]attribute, error) {
+// validationData asks ocsp about the certificates of path that form needs a
+// response for and returns the attributes of form, with references hashed by
+// alg, and the responses. The responder is the issuer or carried in its
+// response, so certValues holds the CAs of the path only.
+func validationData(ctx context.Context, path []*x509.Certificate, ocsp *OCSPClient, alg asn1.ObjectIdentifier, form longTermForm) ([]attribute, []*OCSPResponse, error) {
 	// RFC 5126, 5.7.2: the signer's reference, then one per completeCertificateRefs entry
 	revocationRefs := make([]crlOcspRef, len(path))
 	var ocspValues []asn1.RawValue
-	for i, cert := range path[:len(path)-1] {
+	var responses []*OCSPResponse
+	asked := path[:len(path)-1]
+	if form == formXLong {
+		asked = path[:min(1, len(asked))]
+	}
+	for i, cert := range asked {
 		resp, err := ocsp.Check(ctx, cert, path[i+1])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := goodStatus(resp, cert); err != nil {
-			return nil, fmt.Errorf("pki: %w", err)
+			return nil, nil, fmt.Errorf("pki: %w", err)
 		}
 		var id ocspResponsesID
 		id.Identifier.ResponderID = asn1.RawValue{FullBytes: resp.responderID}
 		id.Identifier.ProducedAt = resp.ProducedAt
 		if id.Hash, err = hashOf(alg, resp.basic); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		revocationRefs[i].OCSP.Responses = []ocspResponsesID{id}
 		ocspValues = append(ocspValues, asn1.RawValue{FullBytes: resp.basic})
+		responses = append(responses, resp)
 	}
 	cas := path[1:]
 	certRefs := make([]otherCertID, 0, len(cas))
@@ -167,29 +214,29 @@ func validationData(ctx context.Context, path []*x509.Certificate, ocsp *OCSPCli
 	for _, c := range cas {
 		hash, err := hashOf(alg, c.Raw)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		certRefs = append(certRefs, otherCertID{Hash: hash, IssuerSerial: newIssuerSerial(c)})
 		certValues = append(certValues, asn1.RawValue{FullBytes: c.Raw})
 	}
 
-	var attrs []attribute
-	for _, a := range []struct {
+	type value struct {
 		oid   asn1.ObjectIdentifier
 		value any
-	}{
-		{oidCertificateRefs, certRefs},
-		{oidRevocationRefs, revocationRefs},
-		{oidCertValues, certValues},
-		{oidRevocationValues, revocationValues{OCSP: ocspValues}},
-	} {
+	}
+	values := []value{{oidCertificateRefs, certRefs}, {oidRevocationRefs, revocationRefs}}
+	if form != formC {
+		values = append(values, value{oidCertValues, certValues}, value{oidRevocationValues, revocationValues{OCSP: ocspValues}})
+	}
+	var attrs []attribute
+	for _, a := range values {
 		v, err := asn1.Marshal(a.value)
 		if err != nil {
-			return nil, fmt.Errorf("pki: unsigned attribute %v: %w", a.oid, err)
+			return nil, nil, fmt.Errorf("pki: unsigned attribute %v: %w", a.oid, err)
 		}
 		attrs = append(attrs, attribute{Type: a.oid, Values: asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSet, IsCompound: true, Bytes: v}})
 	}
-	return attrs, nil
+	return attrs, responses, nil
 }
 
 // certificatePath returns the path from cert to a self-signed certificate,
@@ -254,6 +301,64 @@ func parseLongTermData(attrs []attribute) (longTermData, error) {
 		d.basics = append(d.basics, v.FullBytes)
 	}
 	return d, nil
+}
+
+// A CertificateRef is a reference of CAdES-C to a certificate: its hash and,
+// when the signature gives them, its issuer and serial number.
+type CertificateRef struct {
+	DigestAlgorithm asn1.ObjectIdentifier
+	Digest          []byte
+	RawIssuer       []byte   // the DER Name, nil when absent
+	SerialNumber    *big.Int // nil when absent
+}
+
+// Matches reports whether r refers to cert. It is false too for a digest
+// algorithm that the package does not support.
+func (r CertificateRef) Matches(cert *x509.Certificate) bool {
+	if r.SerialNumber != nil && (r.SerialNumber.Cmp(cert.SerialNumber) != 0 || !bytes.Equal(r.RawIssuer, cert.RawIssuer)) {
+		return false
+	}
+	return matchesDigest(r.DigestAlgorithm, r.Digest, cert.Raw)
+}
+
+// An OCSPRef is a reference of CAdES-C to an OCSP response: when it was
+// produced and the hash of its BasicOCSPResponse, nil when the signature gives
+// none.
+type OCSPRef struct {
+	ProducedAt      time.Time
+	DigestAlgorithm asn1.ObjectIdentifier
+	Digest          []byte
+}
+
+// Matches reports whether r refers to resp, as ParseOCSPResponse returns it.
+// It is false too for a reference without a hash, which names no one response,
+// and for a digest algorithm that the package does not support.
+func (r OCSPRef) Matches(resp *OCSPResponse) bool {
+	return r.Digest != nil && r.ProducedAt.Equal(resp.ProducedAt) && matchesDigest(r.DigestAlgorithm, r.Digest, resp.basic)
+}
+
+func matchesDigest(alg asn1.ObjectIdentifier, digest, data []byte) bool {
+	h, err := hashOf(alg, data)
+	return err == nil && bytes.Equal(h.Value, digest)
+}
+
+// refs returns the references of d in the form of Signer.
+func (d longTermData) refs() (certs []CertificateRef, ocsp []OCSPRef) {
+	for _, ref := range d.certRefs {
+		r := CertificateRef{DigestAlgorithm: ref.Hash.Algorithm.Algorithm, Digest: ref.Hash.Value, SerialNumber: ref.IssuerSerial.Serial}
+		for _, name := range ref.IssuerSerial.Issuer {
+			if name.Class == asn1.ClassContextSpecific && name.Tag == 4 { // directoryName
+				r.RawIssuer = name.Bytes
+			}
+		}
+		certs = append(certs, r)
+	}
+	for _, ref := range d.revocationRefs {
+		for _, id := range ref.OCSP.Responses {
+			ocsp = append(ocsp, OCSPRef{ProducedAt: id.Identifier.ProducedAt, DigestAlgorithm: id.Hash.Algorithm.Algorithm, Digest: id.Hash.Value})
+		}
+	}
+	return certs, ocsp
 }
 
 // verify checks d for the signer with cert: every reference names a value,

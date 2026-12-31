@@ -540,15 +540,48 @@ func AddSigners(ctx context.Context, random io.Reader, signed, detached []byte, 
 	if err != nil {
 		return nil, err
 	}
+	old, err := parseExtendable(signed, detached, certs)
+	if err != nil {
+		return nil, fmt.Errorf("pki: the signatures to add to: %w", err)
+	}
+
+	digests := make(map[digestID][]byte, len(keys))
+	for _, k := range keys {
+		if digests[k.digestID()] == nil {
+			if digests[k.digestID()], err = k.digest(old.content); err != nil {
+				return nil, err
+			}
+		}
+	}
+	infos, signerCerts, err := signAll(ctx, random, old.contentType, digests, keys)
+	if err != nil {
+		return nil, err
+	}
+	return old.add(infos, append(signerCerts, opts.Certificates...), opts.RevocationLists, detached, certs)
+}
+
+// An extendableSignedData is a verified SignedData that signers may join
+// without a change of those it has.
+type extendableSignedData struct {
+	*signedData
+	contentType asn1.ObjectIdentifier
+	content     []byte
+	signers     [][]byte // the DER of each SignerInfo
+}
+
+// parseExtendable verifies signed as VerifySignedData does and checks that
+// more signers do not break its evidence, as AddSigners describes. The caller
+// adds the context to an error.
+func parseExtendable(signed, detached []byte, certs []*x509.Certificate) (*extendableSignedData, error) {
 	if err := checkIITForms(signed); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	contentType, content, _, err := verifySignedData(signed, detached, nil, certs)
 	if err != nil {
-		return nil, fmt.Errorf("pki: the signatures to add to: %w", err)
+		return nil, err
 	}
 	if contentType.Equal(oidTSTInfo) {
-		return nil, errors.New("pki: a time-stamp token has one signer")
+		return nil, errors.New("a time-stamp token has one signer")
 	}
 	der, err := toDER(signed)
 	if err != nil {
@@ -558,60 +591,53 @@ func AddSigners(ctx context.Context, random io.Reader, signed, detached []byte, 
 	if err != nil {
 		return nil, err
 	}
-	before := make([][]byte, 0, len(sd.SignerInfos))
+	e := &extendableSignedData{signedData: sd, contentType: contentType, content: content}
 	for i, si := range sd.SignerInfos {
 		attrs, err := parseAttributes(si.UnsignedAttrs)
 		if err != nil {
-			return nil, fmt.Errorf("pki: signer %d unsigned attributes: %w", i, err)
+			return nil, fmt.Errorf("signer %d unsigned attributes: %w", i, err)
 		}
 		for _, a := range attrs {
 			if slices.ContainsFunc(archiveAttributes, a.Type.Equal) {
-				return nil, fmt.Errorf("pki: signer %d has an archive time-stamp (%v), which another signer could break", i, a.Type)
+				return nil, fmt.Errorf("signer %d has an archive time-stamp (%v), which another signer could break", i, a.Type)
 			}
 		}
 		if len(attrs) != 0 && !bytes.Equal(der, signed) {
-			return nil, fmt.Errorf("pki: signer %d has unsigned attributes in BER, whose time-stamps DER could break", i)
+			return nil, fmt.Errorf("signer %d has unsigned attributes in BER, whose time-stamps DER could break", i)
 		}
 		raw, err := asn1.Marshal(si)
 		if err != nil {
-			return nil, fmt.Errorf("pki: signer %d: %w", i, err)
+			return nil, fmt.Errorf("signer %d: %w", i, err)
 		}
 		if !bytes.Contains(der, raw) {
-			return nil, fmt.Errorf("pki: signer %d is not in DER and would change", i)
+			return nil, fmt.Errorf("signer %d is not in DER and would change", i)
 		}
-		before = append(before, raw)
+		e.signers = append(e.signers, raw)
 	}
+	return e, nil
+}
 
-	digests := make(map[digestID][]byte, len(keys))
-	for _, k := range keys {
-		if digests[k.digestID()] == nil {
-			if digests[k.digestID()], err = k.digest(content); err != nil {
-				return nil, err
-			}
-		}
+// add returns e with the signers infos, whose certificates are among certs,
+// and crls. It verifies the result with detached and pool, as parseExtendable
+// did, and that the signers of e are still there byte for byte.
+func (e *extendableSignedData) add(infos []signerInfo, certs []*x509.Certificate, crls []*x509.RevocationList, detached []byte, pool []*x509.Certificate) ([]byte, error) {
+	e.SignerInfos = append(e.SignerInfos, infos...)
+	if err := e.addDigestAlgorithms(infos); err != nil {
+		return nil, err
 	}
-	infos, signerCerts, err := signAll(ctx, random, contentType, digests, keys)
+	if err := e.addEvidence(certs, crls); err != nil {
+		return nil, err
+	}
+	out, err := e.marshal()
 	if err != nil {
 		return nil, err
 	}
-	sd.SignerInfos = append(sd.SignerInfos, infos...)
-	if err := sd.addDigestAlgorithms(infos); err != nil {
-		return nil, err
-	}
-	if err := sd.addEvidence(append(signerCerts, opts.Certificates...), opts.RevocationLists); err != nil {
-		return nil, err
-	}
-	out, err := sd.marshal()
-	if err != nil {
-		return nil, err
-	}
-	// the promise of the function, checked on the bytes it returns
-	for i, raw := range before {
+	for i, raw := range e.signers {
 		if !bytes.Contains(out, raw) {
 			return nil, fmt.Errorf("pki: signer %d would change", i)
 		}
 	}
-	if _, _, _, err := verifySignedData(out, detached, nil, certs); err != nil {
+	if _, _, _, err := verifySignedData(out, detached, nil, pool); err != nil {
 		return nil, fmt.Errorf("pki: the signatures after adding: %w", err)
 	}
 	return out, nil

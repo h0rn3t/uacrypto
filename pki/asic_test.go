@@ -640,3 +640,182 @@ func TestCreateASiCXAdESErrors(t *testing.T) {
 		}
 	}
 }
+
+// iitManifest002 is META-INF/ASiCManifest002.xml of the container to which
+// the IIT library (EUCtxASiCAppendSign, 2026-12-31) added a signature with
+// Kupyna over a.txt, "aaa", and b.txt, "bbb"; the first one was with
+// GOST 34.311.
+const iitManifest002 = `<?xml version="1.0" encoding="utf-8" standalone="no" ?><asic:ASiCManifest xmlns:asic="http://uri.etsi.org/02918/v1.2.1#" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+	`<asic:SigReference MimeType="application/x-pkcs7-signature" URI="META-INF/signature002.p7s"/>` +
+	`<asic:DataObjectReference MimeType="application/octet-stream" URI="a.txt"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#dstu7564-256"/><ds:DigestValue>7Xx9Z48vJCN0VG7U6etbhx8IQWDnTp0fYroMGJpU8T0=</ds:DigestValue></asic:DataObjectReference>` +
+	`<asic:DataObjectReference MimeType="application/octet-stream" URI="b.txt"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#dstu7564-256"/><ds:DigestValue>vYz5tKkg00fxb2t9vu6qZX+t0ZTMS4EqqagG1atPV9Y=</ds:DigestValue></asic:DataObjectReference></asic:ASiCManifest>`
+
+// sameEntries checks that got holds every entry of container but those of
+// except, byte for byte and in the same order.
+func sameEntries(t *testing.T, got, container []byte, except ...string) {
+	t.Helper()
+	var kept []string
+	for _, name := range entryNames(t, got) {
+		if slices.Contains(entryNames(t, container), name) {
+			kept = append(kept, name)
+		}
+	}
+	if want := entryNames(t, container); !slices.Equal(kept, want) {
+		t.Fatalf("entries kept = %q, want %q", kept, want)
+	}
+	for _, name := range kept {
+		if !slices.Contains(except, name) && !bytes.Equal(entry(t, got, name), entry(t, container, name)) {
+			t.Errorf("entry %s changed", name)
+		}
+	}
+}
+
+func TestAddASiCSignatureASiCE(t *testing.T) {
+	first, second := issueTestSigner(t, nil, "перший", ""), issueTestSigner(t, nil, "другий", "")
+	files := []pki.ASiCFile{{Name: "a.txt", Data: []byte("aaa")}, {Name: "b.txt", Data: []byte("bbb")}}
+	container, err := pki.CreateASiCE(files, true, signDetached(first, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := pki.AddASiCSignature(container, nil, false, signDetached(second, false))
+	if err != nil {
+		t.Fatalf("AddASiCSignature(ASiC-E) error = %v", err)
+	}
+	want := []string{"mimetype", "a.txt", "b.txt", "META-INF/ASiCManifest001.xml", "META-INF/signature001.p7s", "META-INF/ASiCManifest002.xml", "META-INF/signature002.p7s"}
+	if got := entryNames(t, two); !slices.Equal(got, want) {
+		t.Errorf("AddASiCSignature(ASiC-E) entries = %q, want those of IIT %q", got, want)
+	}
+	if got := string(entry(t, two, "META-INF/ASiCManifest002.xml")); got != iitManifest002 {
+		t.Errorf("AddASiCSignature(ASiC-E) manifest =\n%s\nwant that of IIT\n%s", got, iitManifest002)
+	}
+	if string(two[30:38]) != "mimetype" || string(two[38:38+31]) != "application/vnd.etsi.asic-e+zip" {
+		t.Errorf("AddASiCSignature(ASiC-E) starts with %q, want the stored mimetype entry", two[:80])
+	}
+	sameEntries(t, two, container)
+	got, signers, err := pki.VerifyASiC(two, nil)
+	if err != nil || len(got) != 2 || len(signers) != 2 {
+		t.Fatalf("VerifyASiC(two signatures) = %d files, %d signers, %v, want 2 and 2", len(got), len(signers), err)
+	}
+
+	// a file that no signature covers is covered by the new one
+	extra := addEntry(t, container, "extra.txt", []byte("extra"))
+	extra, err = pki.AddASiCSignature(extra, nil, false, signDetached(second, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := pki.VerifyASiC(extra, nil); err != nil || len(got) != 3 {
+		t.Errorf("VerifyASiC(signature added over an unsigned file) = %d files, %v, want 3", len(got), err)
+	}
+}
+
+func TestAddASiCSignatureASiCS(t *testing.T) {
+	_, tsa := newFakeTSA(t, "")
+	first, second := issueTestSigner(t, nil, "перший", ""), issueTestSigner(t, nil, "другий", "")
+	stamped := func(s *testSigner) func([]byte) ([]byte, error) {
+		return func(data []byte) ([]byte, error) {
+			bes, err := signDetached(s, false)(data)
+			if err != nil {
+				return nil, err
+			}
+			return pki.AddSignatureTimeStamp(t.Context(), bes, tsa)
+		}
+	}
+	file := pki.ASiCFile{Name: "звіт.txt", Data: []byte("report")}
+	container, err := pki.CreateASiCS(file, signDetached(first, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := pki.AddASiCSignature(container, nil, false, stamped(second))
+	if err != nil {
+		t.Fatalf("AddASiCSignature(ASiC-S) error = %v", err)
+	}
+	if got, want := entryNames(t, two), []string{"mimetype", "звіт.txt", "META-INF/signature.p7s"}; !slices.Equal(got, want) {
+		t.Errorf("AddASiCSignature(ASiC-S) entries = %q, want %q", got, want)
+	}
+	sameEntries(t, two, container, "META-INF/signature.p7s")
+	_, signers, err := pki.VerifyASiC(two, nil)
+	if err != nil || len(signers) != 2 {
+		t.Fatalf("VerifyASiC(two signers) = %d signers, %v, want 2", len(signers), err)
+	}
+	for _, s := range signers { // the time-stamp stays with its signer, the other gets none
+		if (s.TimeStamp != nil) != s.Certificate.Equal(second.cert) {
+			t.Errorf("signer %s has time-stamp %v", s.Certificate.Subject, s.TimeStamp)
+		}
+	}
+}
+
+func TestAddASiCXAdESSignature(t *testing.T) {
+	first, second := issueTestSigner(t, nil, "перший", ""), issueTestSigner(t, nil, "другий", "")
+	container, err := pki.CreateASiCEXAdES([]pki.ASiCFile{{Name: "a.txt", Data: []byte("aaa")}}, signXAdES(t, first, true, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := pki.AddASiCXAdESSignature(container, nil, signXAdES(t, second, false, nil))
+	if err != nil {
+		t.Fatalf("AddASiCXAdESSignature() error = %v", err)
+	}
+	// the entries that the IIT library writes
+	want := []string{"mimetype", "a.txt", "META-INF/manifest.xml", "META-INF/signatures001.xml", "META-INF/signatures002.xml"}
+	if got := entryNames(t, two); !slices.Equal(got, want) {
+		t.Errorf("AddASiCXAdESSignature() entries = %q, want %q", got, want)
+	}
+	sameEntries(t, two, container)
+	if _, signers, err := pki.VerifyASiC(two, nil); err != nil || len(signers) != 2 {
+		t.Errorf("VerifyASiC(two XAdES signatures) = %d signers, %v, want 2", len(signers), err)
+	}
+}
+
+func TestAddASiCSignatureRejects(t *testing.T) {
+	s := newTestSigner(t)
+	file := pki.ASiCFile{Name: "a.txt", Data: []byte("aaa")}
+	create := func(container []byte, err error) []byte {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return container
+	}
+	asics := create(pki.CreateASiCS(file, signDetached(s, false)))
+	asice := create(pki.CreateASiCE([]pki.ASiCFile{file}, false, signDetached(s, false)))
+	xadesS := create(pki.CreateASiCSXAdES(file, signXAdES(t, s, false, nil)))
+	xadesE := create(pki.CreateASiCEXAdES([]pki.ASiCFile{file}, signXAdES(t, s, false, nil)))
+	changed := func(container []byte) []byte {
+		return rezip(t, container, func(name string, data []byte) []byte {
+			if name == file.Name {
+				return []byte("bbb")
+			}
+			return data
+		})
+	}
+	failed := errors.New("no key")
+	wrong := func([]byte) ([]byte, error) { return signDetached(s, false)([]byte("other data")) }
+	fail := func([]byte) ([]byte, error) { return nil, failed }
+	never := func([]byte) ([]byte, error) { t.Error("sign was called"); return nil, failed }
+	tests := []struct {
+		name      string
+		container []byte
+		sign      func([]byte) ([]byte, error)
+		wantErr   error // nil: any
+	}{
+		{"ASiC-S file changed", changed(asics), never, pki.ErrInvalidSignature},
+		{"ASiC-E file changed", changed(asice), never, pki.ErrInvalidSignature},
+		{"ASiC-S with XAdES", xadesS, never, errors.ErrUnsupported},
+		{"ASiC-E with XAdES", xadesE, never, errors.ErrUnsupported},
+		{"not a zip", []byte("x"), never, nil},
+		{"ASiC-S, failing sign", asics, fail, failed},
+		{"ASiC-E, failing sign", asice, fail, failed},
+		{"ASiC-S, signature of other data", asics, wrong, pki.ErrInvalidSignature},
+		{"ASiC-E, signature of other data", asice, wrong, pki.ErrInvalidSignature},
+	}
+	for _, tt := range tests {
+		got, err := pki.AddASiCSignature(tt.container, nil, false, tt.sign)
+		if got != nil || err == nil || tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+			t.Errorf("AddASiCSignature(%s) = %d bytes, %v, want an error matching %v (nil: any)", tt.name, len(got), err, tt.wantErr)
+		}
+	}
+	for name, container := range map[string][]byte{"ASiC-S": xadesS, "ASiC-E with CAdES": asice} {
+		if _, err := pki.AddASiCXAdESSignature(container, nil, signXAdES(t, s, false, nil)); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("AddASiCXAdESSignature(%s) error = %v, want ErrUnsupported", name, err)
+		}
+	}
+}

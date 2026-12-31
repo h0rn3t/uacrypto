@@ -31,6 +31,9 @@ var (
 	GOST28147Unwrap = gost28147Unwrap
 )
 
+// ParseCMPAnswer lets the fuzzer reach the parser without a server.
+var ParseCMPAnswer = parseCMPAnswer
+
 // AppendPKCS8Keys lets tests check that the decrypted key is wiped.
 var AppendPKCS8Keys = appendPKCS8Keys
 

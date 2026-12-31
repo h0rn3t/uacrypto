@@ -1,5 +1,6 @@
 // Package hsm signs with keys inside an HSM or a token through PKCS#11, as a
-// pki.KeyProvider: the private key never leaves the device.
+// pki.KeyProvider, and opens envelopes with them, as a pki.KeyAgreer: the
+// private key never leaves the device.
 //
 // It is a module of its own because it needs cgo and a PKCS#11 binding; the
 // main module stays pure Go with the standard library alone.
@@ -30,10 +31,12 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sync"
 
 	"github.com/miekg/pkcs11"
 
+	"github.com/h0rn3t/uacrypto/dstu4145"
 	"github.com/h0rn3t/uacrypto/pki"
 )
 
@@ -54,6 +57,12 @@ type Options struct {
 	// the same CKA_ID: vendors encode CKA_EC_POINT of DSTU 4145 differently, and
 	// the certificate has the public key in the form of the standard.
 	DSTU4145KeyType uint
+
+	// DSTU4145DeriveMechanism is the mechanism of the device for
+	// Diffie–Hellman with the cofactor on DSTU 4145 keys, which takes
+	// CK_ECDH1_DERIVE_PARAMS; KeyAgreer needs it. Zero: the device has none. In
+	// the numbering of UAPKI it is 0x80420044.
+	DSTU4145DeriveMechanism uint
 }
 
 // A Provider signs with the keys of one PKCS#11 session. It is safe for
@@ -159,6 +168,90 @@ func (p *Provider) SignDigest(ctx context.Context, keyID string, profile pki.Sig
 	}
 	half := len(signature) / 2
 	return asn1.Marshal(struct{ R, S *big.Int }{new(big.Int).SetBytes(signature[:half]), new(big.Int).SetBytes(signature[half:])})
+}
+
+// A KeyAgreer is a DSTU 4145 key agreement key of the device, for
+// pki.OpenEnvelopedData.
+type KeyAgreer struct {
+	provider *Provider
+	keyID    string
+	public   *dstu4145.PublicKey
+}
+
+var _ pki.KeyAgreer = (*KeyAgreer)(nil)
+
+// KeyAgreer returns the key agreement key keyID. As for a signature key, the
+// token must hold its certificate under the same CKA_ID.
+func (p *Provider) KeyAgreer(ctx context.Context, keyID string) (*KeyAgreer, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	_, keyType, id, err := p.privateKey(keyID)
+	if err != nil {
+		return nil, err
+	}
+	if p.options.DSTU4145DeriveMechanism == 0 || keyType != p.options.DSTU4145KeyType {
+		return nil, fmt.Errorf("hsm: key agreement with a key of type 0x%x: %w", keyType, errors.ErrUnsupported)
+	}
+	public, err := p.certificateKey(id)
+	if err != nil {
+		return nil, err
+	}
+	return &KeyAgreer{p, keyID, public.Key}, nil
+}
+
+// Public returns the public key from the certificate of the key.
+func (k *KeyAgreer) Public() *dstu4145.PublicKey { return k.public }
+
+// ECDH has the device agree with remote, with the cofactor, and returns the
+// shared secret, which the device gives out as a session object: the x
+// coordinate big-endian, as PKCS#11 defines it. The device must allow a
+// derived key that is not sensitive; one that only unwraps keys inside is not
+// supported. pki finds a secret in another form out by the MAC of the content
+// key.
+func (k *KeyAgreer) ECDH(remote *dstu4145.PublicKey) (secret []byte, err error) {
+	if remote == nil || remote.Curve() != k.public.Curve() {
+		return nil, errors.New("hsm: ECDH with a key on another curve")
+	}
+	point := remote.Bytes()
+	slices.Reverse(point) // little-endian in an OCTET STRING, as in certificates
+	encoded, err := asn1.Marshal(point)
+	if err != nil {
+		return nil, fmt.Errorf("hsm: public key: %w", err)
+	}
+	p := k.provider
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key, _, _, err := p.privateKey(k.keyID)
+	if err != nil {
+		return nil, err
+	}
+	params := pkcs11.NewECDH1DeriveParams(pkcs11.CKD_NULL, nil, encoded)
+	object, err := p.module.DeriveKey(p.session, []*pkcs11.Mechanism{pkcs11.NewMechanism(p.options.DSTU4145DeriveMechanism, params)}, key, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_GENERIC_SECRET),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, false),
+		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, false),
+		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, true),
+		pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, (remote.Curve().Params().M+7)/8),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("hsm: key agreement: %w", err)
+	}
+	defer func() {
+		if destroyed := p.module.DestroyObject(p.session, object); destroyed != nil {
+			err = errors.Join(err, fmt.Errorf("hsm: the shared secret stays in the session: %w", destroyed))
+		}
+	}()
+	return p.attribute(object, pkcs11.CKA_VALUE)
+}
+
+// ECDHStandard is errors.ErrUnsupported: only UAPKI envelopes without the
+// cofactor need it.
+func (k *KeyAgreer) ECDHStandard(*dstu4145.PublicKey) ([]byte, error) {
+	return nil, fmt.Errorf("hsm: key agreement without the cofactor: %w", errors.ErrUnsupported)
 }
 
 // digests are the PKCS#11 numbers and the OIDs of SHA-2.
@@ -273,30 +366,17 @@ func (p *Provider) privateKey(keyID string) (key pkcs11.ObjectHandle, keyType ui
 
 // publicKey returns the public key that goes with the private key id.
 func (p *Provider) publicKey(id []byte, keyType uint) (crypto.PublicKey, error) {
-	class := uint(pkcs11.CKO_PUBLIC_KEY)
-	dstu := keyType != pkcs11.CKK_EC && keyType != pkcs11.CKK_RSA
-	if dstu {
-		class = pkcs11.CKO_CERTIFICATE
+	if keyType != pkcs11.CKK_EC && keyType != pkcs11.CKK_RSA {
+		return p.certificateKey(id)
 	}
-	objects, err := p.find(pkcs11.NewAttribute(pkcs11.CKA_CLASS, class), pkcs11.NewAttribute(pkcs11.CKA_ID, id))
+	objects, err := p.find(pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY), pkcs11.NewAttribute(pkcs11.CKA_ID, id))
 	if err != nil {
 		return nil, err
 	}
 	if len(objects) != 1 {
-		return nil, fmt.Errorf("hsm: %d public keys or certificates for the key %x, want 1", len(objects), id)
+		return nil, fmt.Errorf("hsm: %d public keys for the key %x, want 1", len(objects), id)
 	}
-	switch {
-	case dstu:
-		der, err := p.attribute(objects[0], pkcs11.CKA_VALUE)
-		if err != nil {
-			return nil, err
-		}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
-			return nil, fmt.Errorf("hsm: certificate of the key %x: %w", id, err)
-		}
-		return pki.ParsePublicKey(cert.RawSubjectPublicKeyInfo)
-	case keyType == pkcs11.CKK_RSA:
+	if keyType == pkcs11.CKK_RSA {
 		n, err := p.attribute(objects[0], pkcs11.CKA_MODULUS)
 		if err != nil {
 			return nil, err
@@ -320,6 +400,26 @@ func (p *Provider) publicKey(id []byte, keyType uint) (crypto.PublicKey, error) 
 		return nil, err
 	}
 	return ecPublicKey(params, encoded)
+}
+
+// certificateKey returns the DSTU 4145 key of the certificate id.
+func (p *Provider) certificateKey(id []byte) (*pki.PublicKey, error) {
+	objects, err := p.find(pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_CERTIFICATE), pkcs11.NewAttribute(pkcs11.CKA_ID, id))
+	if err != nil {
+		return nil, err
+	}
+	if len(objects) != 1 {
+		return nil, fmt.Errorf("hsm: %d certificates for the key %x, want 1", len(objects), id)
+	}
+	der, err := p.attribute(objects[0], pkcs11.CKA_VALUE)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("hsm: certificate of the key %x: %w", id, err)
+	}
+	return pki.ParsePublicKey(cert.RawSubjectPublicKeyInfo)
 }
 
 // ecPublicKey reads CKA_EC_PARAMS, the OID of a NIST curve, and CKA_EC_POINT,

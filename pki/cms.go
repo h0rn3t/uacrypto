@@ -36,6 +36,20 @@ type Signer struct {
 	// TimeStamp is the verified signatureTimeStampToken of a CAdES-T
 	// signature, nil when the signature has none.
 	TimeStamp *TimeStamp
+	// ContentTimeStampToken is the first token of the signed attribute
+	// contentTimeStamp, nil when the signature has none: it proves that the
+	// content existed before the signature. The signature covers the token,
+	// but the token itself is not verified: do it over the content with
+	// VerifyTimeStampWithCertificates.
+	ContentTimeStampToken []byte
+	// CertificateRefs and OCSPRefs are the references of a CAdES-C or CAdES-X
+	// Long signature to the CA certificates and OCSP responses of its path,
+	// nil when it has none. In CAdES-C the values are kept elsewhere, so
+	// Chain and OCSP are nil: find them with the Matches methods and check them
+	// with VerifyCertificate and CheckRevocation. References to CRLs are not
+	// returned, and IIT may write CAdES-C without references to responses.
+	CertificateRefs []CertificateRef
+	OCSPRefs        []OCSPRef
 	// Chain and OCSP are the validation data of a CAdES-X Long signature,
 	// nil when the signature has none: the path from Certificate to a
 	// self-signed root, and for every certificate in it but the root the
@@ -360,6 +374,9 @@ func verifySignerInfo(si signerInfo, contentType asn1.ObjectIdentifier, content,
 		if signer.SigningTime, err = checkSignedAttrs(signed, contentType, contentDigest, cert); err != nil {
 			return signer, err
 		}
+		if signer.ContentTimeStampToken, err = contentTimeStamp(signed); err != nil {
+			return signer, err
+		}
 		h.Write(signed)
 		digest = h.Sum(nil)
 	}
@@ -377,6 +394,7 @@ func (signer *Signer) verifyUnsigned(signature []byte, attrs []attribute, long l
 			return fmt.Errorf("signature time-stamp: %w", err)
 		}
 	}
+	signer.CertificateRefs, signer.OCSPRefs = long.refs()
 	if signer.Chain, signer.OCSP, err = long.verify(signer.Certificate, pool); err != nil {
 		return fmt.Errorf("validation data: %w", err)
 	}
@@ -407,6 +425,24 @@ func parseAttributes(set asn1.RawValue) ([]attribute, error) {
 		return nil, errors.New("trailing data")
 	}
 	return attrs, nil
+}
+
+// contentTimeStamp returns the first contentTimeStamp token of the signed
+// attributes set, nil when there is none.
+func contentTimeStamp(set []byte) ([]byte, error) {
+	attrs, err := parseAttributes(asn1.RawValue{FullBytes: set})
+	if err != nil {
+		return nil, fmt.Errorf("signed attributes: %w", err)
+	}
+	i := slices.IndexFunc(attrs, func(a attribute) bool { return a.Type.Equal(oidContentTimeStamp) })
+	if i < 0 {
+		return nil, nil
+	}
+	var token asn1.RawValue
+	if _, err := asn1.Unmarshal(attrs[i].Values.Bytes, &token); err != nil {
+		return nil, fmt.Errorf("content time-stamp: %w", err)
+	}
+	return token.FullBytes, nil
 }
 
 // checkSignedAttrs checks that the signed attributes name the content type

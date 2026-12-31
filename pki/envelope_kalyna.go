@@ -128,7 +128,7 @@ func kalynaRecipient(random io.Reader, cert *x509.Certificate, cek, wrap []byte)
 		Originator:             asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: originatorDER},
 		KeyEncryptionAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidDHCofactorKupynaKDF, Parameters: asn1.RawValue{FullBytes: wrap}},
 	}
-	return kari.marshal(cert, wrapped)
+	return kari.marshal(cert, wrapped, false)
 }
 
 func kalynaCMSCFB(key []byte) (cipher.Block, *kalyna.CFB, error) {

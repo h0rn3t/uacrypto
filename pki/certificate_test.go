@@ -504,3 +504,71 @@ var oidSubjectDirectory = asn1.ObjectIdentifier{2, 5, 29, 9}
 func withSubjectDirectory(value []byte) *x509.Certificate {
 	return &x509.Certificate{Extensions: []pkix.Extension{{Id: oidSubjectDirectory, Value: value}}}
 }
+
+// The attribute types are those under which the IIT library
+// (EUParseCertificateEx, 2026-12-31) read the codes of a test certificate:
+// 1.2.804.2.1.1.1.11.1.4.N.1 with N from 1 to 7.
+func TestSubjectAttributesAllCodes(t *testing.T) {
+	want := pki.SubjectAttributes{DRFO: "CODE1", EDRPOU: "CODE2", NBU: "CODE3", SPFM: "CODE4", OrganizationCode: "CODE5", UnitCode: "CODE6", UserCode: "CODE7"}
+	var value []byte
+	for n := byte(1); n <= 8; n++ { // the eighth is not known and is skipped
+		value = append(value, mustHex(t, "3017060c2a8624020101010b010401013107"+"1305434f444530")...)
+		value[len(value)-11] = n
+		value[len(value)-1] = '0' + n
+	}
+	ext := append([]byte{0x30, 0x81, 200}, value...) // 8 attributes of 25 bytes
+	got, err := pki.ParseSubjectAttributes(withSubjectDirectory(ext))
+	if err != nil || got != want {
+		t.Errorf("ParseSubjectAttributes(codes 1 to 8) = %+v, %v, want %+v", got, err, want)
+	}
+	marshalled, err := pki.MarshalSubjectAttributes(want)
+	if wantDER := append([]byte{0x30, 0x81, 175}, value[:175]...); err != nil || !bytes.Equal(marshalled.Value, wantDER) {
+		t.Errorf("MarshalSubjectAttributes(%+v) = %x, %v, want %x", want, marshalled.Value, err, wantDER)
+	}
+}
+
+// A CA-specific code in an unexpected type must not hide РНОКПП and ЄДРПОУ.
+func TestParseSubjectAttributesNotString(t *testing.T) {
+	attr := func(n byte, value []byte) []byte {
+		return tlv(0x30, tlv(0x06, mustHex(t, "2a8624020101010b0104"), []byte{n, 1}), tlv(0x31, value))
+	}
+	drfo, integer := attr(1, tlv(0x13, []byte("1234567890"))), []byte{0x02, 0x01, 0x05}
+	for n := byte(1); n <= 7; n++ {
+		value := tlv(0x30, attr(n, integer), drfo)
+		want, wantErr := pki.SubjectAttributes{DRFO: "1234567890"}, false
+		if n <= 2 { // РНОКПП and ЄДРПОУ themselves are read strictly
+			want, wantErr = pki.SubjectAttributes{}, true
+		}
+		got, err := pki.ParseSubjectAttributes(withSubjectDirectory(value))
+		if got != want || (err != nil) != wantErr {
+			t.Errorf("ParseSubjectAttributes(code %d is an INTEGER) = %+v, %v, want %+v, error %v", n, got, err, want, wantErr)
+		}
+	}
+}
+
+func TestParsePrivateKeyUsagePeriod(t *testing.T) {
+	start, end := time.Date(2016, 11, 2, 22, 0, 0, 0, time.UTC), time.Date(2018, 11, 2, 22, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		value    string // DER in hex, "" for no extension
+		from, to time.Time
+		wantErr  bool
+	}{
+		{name: "SFS_1.cer of jkurwa", value: "3026a011180f32303136313130323232303030305aa111180f32303138313130323232303030305a", from: start, to: end},
+		{name: "IMPLICIT tags of the RFC", value: "3022800f32303136313130323232303030305a810f32303138313130323232303030305a", from: start, to: end},
+		{name: "notAfter only", value: "3011810f32303138313130323232303030305a", to: end},
+		{name: "no extension"},
+		{name: "not a SEQUENCE", value: "0500", wantErr: true},
+		{name: "not a time", value: "30038001ff", wantErr: true},
+	}
+	for _, tt := range tests {
+		cert := new(x509.Certificate)
+		if tt.value != "" {
+			cert.Extensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{2, 5, 29, 16}, Value: mustHex(t, tt.value)}}
+		}
+		from, to, err := pki.ParsePrivateKeyUsagePeriod(cert)
+		if (err != nil) != tt.wantErr || !from.Equal(tt.from) || !to.Equal(tt.to) {
+			t.Errorf("ParsePrivateKeyUsagePeriod(%s) = %v, %v, %v, want %v, %v, error %v", tt.name, from, to, err, tt.from, tt.to, tt.wantErr)
+		}
+	}
+}

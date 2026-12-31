@@ -86,6 +86,16 @@ EncapsulatedContentInfo і набір сертифікатів мають нев
 | `ocsp-czo-revoked.der` | http://czo.gov.ua/services/ocsp/ | `czo-2020.der`, `05E19E2C…06010000` з CRL ЦЗО-2020 | revoked 2021-10-07 15:56:54 UTC, superseded |
 | `ocsp-monobank-good.der` | http://ca.monobank.ua/services/ocsp/dstu/ | `monobank-ca.der`, `107D4BC9…48F70463` (`monobank-cmp-kupyna512.der`) | good |
 
+Відповідь CMP-сервера, отримана 2026-12-31, у файлі — все тіло відповіді HTTP (CMS data: слова 13 і 1, далі SignedData):
+
+| Файл | Сервер | Про що |
+|---|---|---|
+| `cmp-ukrgasbank.der` | http://qca.ukrgasbank.com/cmp | сертифікати за SKI `ukrgasbank-tsp.der`: він сам і 2 інші; SHA-256 `139784f7…2a9b65f7` |
+
+Байти запиту в `cmp_test.go` — ті, що бібліотека ІІТ (`EUGetCertificatesByKeyInfo`) надіслала локальному серверу для
+`iit-123456.pfx` 2026-12-31. Тоді ж з неї знято маніфест доданого підпису ASiC-E (`EUCtxASiCAppendSign`), запис
+одержувача конверта за ідентифікатором ключа й OID кодів власника 1–7 (`EUParseCertificateEx`).
+
 Ключові файли:
 
 | Файл | Що це | Звідки |

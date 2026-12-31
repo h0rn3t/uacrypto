@@ -73,6 +73,19 @@ func CreateASiCE(files []ASiCFile, gost34311Digest bool, sign func(manifest []by
 		return nil, err
 	}
 
+	manifest := asicEManifestXML(files, gost34311Digest, asicESignature)
+	signature, err := sign(manifest)
+	if err != nil {
+		return nil, fmt.Errorf("pki: sign the ASiC manifest: %w", err)
+	}
+	entries := append(append([]ASiCFile(nil), files...),
+		ASiCFile{Name: asicEManifest, Data: manifest}, ASiCFile{Name: asicESignature, Data: signature})
+	return writeASiC(asicEType, entries)
+}
+
+// asicEManifestXML returns the ASiCManifest that lists files with their
+// digests for the signature in the entry signatureName, as IIT writes it.
+func asicEManifestXML(files []ASiCFile, gost34311Digest bool, signatureName string) []byte {
 	algorithm := digestKupyna256
 	if gost34311Digest {
 		algorithm = digestGOST34311
@@ -81,7 +94,7 @@ func CreateASiCE(files []ASiCFile, gost34311Digest bool, sign func(manifest []by
 	m.WriteString(`<?xml version="1.0" encoding="utf-8" standalone="no" ?>`)
 	m.WriteString(`<asic:ASiCManifest xmlns:asic="` + asicNamespace + `" xmlns:ds="` + xmldsNamespace +
 		`" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">`)
-	m.WriteString(`<asic:SigReference MimeType="application/x-pkcs7-signature" URI="` + asicESignature + `"/>`)
+	m.WriteString(`<asic:SigReference MimeType="application/x-pkcs7-signature" URI="` + signatureName + `"/>`)
 	for _, f := range files {
 		digest, _ := asicDigest(algorithm, f.Data) // never fails: the algorithm is one of the two above
 		m.WriteString(`<asic:DataObjectReference MimeType="application/octet-stream" URI="`)
@@ -91,15 +104,7 @@ func CreateASiCE(files []ASiCFile, gost34311Digest bool, sign func(manifest []by
 		m.WriteString(`</ds:DigestValue></asic:DataObjectReference>`)
 	}
 	m.WriteString(`</asic:ASiCManifest>`)
-	manifest := []byte(m.String())
-
-	signature, err := sign(manifest)
-	if err != nil {
-		return nil, fmt.Errorf("pki: sign the ASiC manifest: %w", err)
-	}
-	entries := append(append([]ASiCFile(nil), files...),
-		ASiCFile{Name: asicEManifest, Data: manifest}, ASiCFile{Name: asicESignature, Data: signature})
-	return writeASiC(asicEType, entries)
+	return []byte(m.String())
 }
 
 // CreateASiCSXAdES returns an ASiC-S container holding file and
@@ -276,53 +281,216 @@ func writeASiC(mediaType string, entries []ASiCFile) ([]byte, error) {
 // file is ErrInvalidSignature. A container with both kinds of signatures is
 // errors.ErrUnsupported.
 func VerifyASiC(container []byte, certs []*x509.Certificate) ([]ASiCFile, []Signer, error) {
+	c, err := readASiC(container)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch {
+	case len(c.xades) > 0:
+		return verifyASiCXAdES(c.mediaType, c.entries, c.data, c.xades, certs)
+	case c.mediaType == asicSType:
+		return verifyASiCS(c.entries, c.data, certs)
+	default:
+		return verifyASiCE(c.entries, c.data, certs)
+	}
+}
+
+// asicContainer is an unpacked container.
+type asicContainer struct {
+	zip       *zip.Reader
+	mediaType string
+	entries   map[string][]byte
+	data      []ASiCFile // the data objects, in container order
+	xades     []string   // the XAdES signatures, in container order
+}
+
+func readASiC(container []byte) (*asicContainer, error) {
 	zr, err := zip.NewReader(bytes.NewReader(container), int64(len(container)))
 	if err != nil {
-		return nil, nil, fmt.Errorf("pki: ASiC: %w", err)
+		return nil, fmt.Errorf("pki: ASiC: %w", err)
 	}
 	var total uint64
 	for _, f := range zr.File {
 		total += f.UncompressedSize64
 	}
 	if total > maxASiCSize {
-		return nil, nil, fmt.Errorf("pki: ASiC entries are %d bytes uncompressed, more than %d", total, maxASiCSize)
+		return nil, fmt.Errorf("pki: ASiC entries are %d bytes uncompressed, more than %d", total, maxASiCSize)
 	}
 
-	entries := make(map[string][]byte, len(zr.File))
-	var data []ASiCFile // the data objects, in container order
+	c := &asicContainer{zip: zr, entries: make(map[string][]byte, len(zr.File))}
 	for _, f := range zr.File {
 		if strings.HasSuffix(f.Name, "/") {
 			continue // a directory
 		}
-		if _, dup := entries[f.Name]; dup {
-			return nil, nil, fmt.Errorf("pki: ASiC entry %q appears twice", f.Name)
+		if _, dup := c.entries[f.Name]; dup {
+			return nil, fmt.Errorf("pki: ASiC entry %q appears twice", f.Name)
 		}
 		b, err := readZipEntry(f)
 		if err != nil {
-			return nil, nil, fmt.Errorf("pki: ASiC entry %q: %w", f.Name, err)
+			return nil, fmt.Errorf("pki: ASiC entry %q: %w", f.Name, err)
 		}
-		entries[f.Name] = b
+		c.entries[f.Name] = b
 		if f.Name != "mimetype" && !strings.HasPrefix(f.Name, "META-INF/") {
-			data = append(data, ASiCFile{Name: f.Name, Data: b})
+			c.data = append(c.data, ASiCFile{Name: f.Name, Data: b})
 		}
 	}
-	var xades []string // the XAdES signatures, in container order
 	for _, f := range zr.File {
 		if strings.HasPrefix(f.Name, "META-INF/") && strings.Contains(f.Name, "signatures") && strings.HasSuffix(f.Name, ".xml") {
-			xades = append(xades, f.Name)
+			c.xades = append(c.xades, f.Name)
 		}
 	}
-
-	switch mediaType := string(entries["mimetype"]); {
-	case mediaType != asicSType && mediaType != asicEType:
-		return nil, nil, fmt.Errorf("pki: ASiC media type %q, want %s or %s", mediaType, asicSType, asicEType)
-	case len(xades) > 0:
-		return verifyASiCXAdES(mediaType, entries, data, xades, certs)
-	case mediaType == asicSType:
-		return verifyASiCS(entries, data, certs)
-	default:
-		return verifyASiCE(entries, data, certs)
+	c.mediaType = string(c.entries["mimetype"])
+	if c.mediaType != asicSType && c.mediaType != asicEType {
+		return nil, fmt.Errorf("pki: ASiC media type %q, want %s or %s", c.mediaType, asicSType, asicEType)
 	}
+	return c, nil
+}
+
+// AddASiCSignature adds a CAdES signature to a container with CAdES
+// signatures, as CreateASiCS and CreateASiCE and IIT write them, and returns
+// the new container. First it verifies container as VerifyASiC does with
+// certs; the entries there are kept, in their order.
+//
+// sign is the function of CreateASiCS and CreateASiCE. In ASiC-E it signs a new
+// manifest over every file of the container, also one that no signature
+// covers yet, with the digests that gost34311Digest selects; the manifest and
+// the signature get the next free number, as IIT writes them. In ASiC-S it
+// signs the file, and its signers join META-INF/signature.p7s beside those
+// there, under the conditions of AddSigners; the IIT library does not add
+// signatures to ASiC-S itself.
+//
+// The result is verified before it is returned. A container with XAdES
+// signatures is errors.ErrUnsupported: see AddASiCXAdESSignature.
+func AddASiCSignature(container []byte, certs []*x509.Certificate, gost34311Digest bool, sign func(data []byte) ([]byte, error)) ([]byte, error) {
+	c, err := verifiedASiC(container, certs)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.xades) > 0 {
+		return nil, fmt.Errorf("pki: a CAdES signature for ASiC with XAdES signatures: %w", errors.ErrUnsupported)
+	}
+	if c.mediaType == asicEType {
+		n := c.freeNumber("META-INF/ASiCManifest%03d.xml", "META-INF/signature%03d.p7s")
+		name := fmt.Sprintf("META-INF/signature%03d.p7s", n)
+		manifest := asicEManifestXML(c.data, gost34311Digest, name)
+		signature, err := sign(manifest)
+		if err != nil {
+			return nil, fmt.Errorf("pki: sign the ASiC manifest: %w", err)
+		}
+		return c.rewrite(certs, ASiCFile{fmt.Sprintf("META-INF/ASiCManifest%03d.xml", n), manifest}, ASiCFile{name, signature})
+	}
+
+	file := c.data[0]
+	old, err := parseExtendable(c.entries[asicSSignature], file.Data, certs)
+	if err != nil {
+		return nil, fmt.Errorf("pki: ASiC-S signatures to add to: %w", err)
+	}
+	signature, err := sign(file.Data)
+	if err != nil {
+		return nil, fmt.Errorf("pki: sign %s: %w", file.Name, err)
+	}
+	added, err := parseExtendable(signature, file.Data, certs)
+	if err != nil {
+		return nil, fmt.Errorf("pki: the new ASiC-S signature: %w", err)
+	}
+	newCerts, err := added.certificates()
+	if err != nil {
+		return nil, err
+	}
+	crls, err := ParseSignedDataRevocationLists(signature)
+	if err != nil {
+		return nil, err
+	}
+	merged, err := old.add(added.SignerInfos, newCerts, crls, file.Data, certs)
+	if err != nil {
+		return nil, err
+	}
+	return c.rewrite(certs, ASiCFile{asicSSignature, merged})
+}
+
+// AddASiCXAdESSignature adds a XAdES signature to an ASiC-E container with
+// XAdES signatures, as CreateASiCEXAdES and IIT write them, and returns the new
+// container, verified before and after with certs as VerifyASiC does. sign is
+// the function of CreateASiCEXAdES and gets every file of the container, also
+// one that no signature covers yet. The signature goes into the next free
+// META-INF/signatures*.xml; the entries there are kept. ASiC-S and a container
+// with CAdES signatures are errors.ErrUnsupported.
+func AddASiCXAdESSignature(container []byte, certs []*x509.Certificate, sign func(files []ASiCFile) ([]byte, error)) ([]byte, error) {
+	c, err := verifiedASiC(container, certs)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.xades) == 0 || c.mediaType != asicEType {
+		return nil, fmt.Errorf("pki: a XAdES signature for ASiC other than ASiC-E with XAdES signatures: %w", errors.ErrUnsupported)
+	}
+	signatures, err := asicXAdES(slices.Clone(c.data), sign)
+	if err != nil {
+		return nil, err
+	}
+	const format = "META-INF/signatures%03d.xml"
+	return c.rewrite(certs, ASiCFile{fmt.Sprintf(format, c.freeNumber(format)), signatures})
+}
+
+// verifiedASiC unpacks container after VerifyASiC.
+func verifiedASiC(container []byte, certs []*x509.Certificate) (*asicContainer, error) {
+	if _, _, err := VerifyASiC(container, certs); err != nil {
+		return nil, fmt.Errorf("pki: the signatures to add to: %w", err)
+	}
+	return readASiC(container)
+}
+
+// freeNumber returns the first number from 1 for which no entry has a name
+// of formats.
+func (c *asicContainer) freeNumber(formats ...string) int {
+	for n := 1; ; n++ {
+		if !slices.ContainsFunc(formats, func(format string) bool {
+			_, taken := c.entries[fmt.Sprintf(format, n)]
+			return taken
+		}) {
+			return n
+		}
+	}
+}
+
+// rewrite returns the container with files, each in the place of the entry
+// of its name or, when there is none, at the end, and verifies it. The other
+// entries are copied as they are, compressed.
+func (c *asicContainer) rewrite(certs []*x509.Certificate, files ...ASiCFile) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	write := func(f ASiCFile) error {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: f.Name, Method: zip.Deflate})
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(f.Data)
+		return err
+	}
+	for _, entry := range c.zip.File {
+		i := slices.IndexFunc(files, func(f ASiCFile) bool { return f.Name == entry.Name })
+		if i < 0 {
+			if err := zw.Copy(entry); err != nil {
+				return nil, fmt.Errorf("pki: ASiC entry %q: %w", entry.Name, err)
+			}
+			continue
+		}
+		if err := write(files[i]); err != nil {
+			return nil, err
+		}
+		files = slices.Delete(files, i, i+1)
+	}
+	for _, f := range files {
+		if err := write(f); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	if _, _, err := VerifyASiC(buf.Bytes(), certs); err != nil {
+		return nil, fmt.Errorf("pki: the signatures after adding: %w", err)
+	}
+	return buf.Bytes(), nil
 }
 
 // verifyASiCXAdES verifies the XAdES signatures xades of a container, which

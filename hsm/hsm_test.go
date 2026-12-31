@@ -289,8 +289,96 @@ func TestSoftHSMFailures(t *testing.T) {
 	}
 }
 
-// TestDevice signs with an existing key of a real device, see README.md. It
-// creates and changes nothing on the device.
+// SoftHSM has no DSTU 4145, so only the refusals are checked here; TestDevice
+// opens an envelope on a device.
+func TestKeyAgreerFailures(t *testing.T) {
+	module, session := softHSM(t)
+	generate(t, module, session, 1, pkcs11.CKM_EC_KEY_PAIR_GEN, true, ecParams(t, p256))
+	id := hsm.KeyID([]byte{1})
+	if _, err := hsm.New(module, session, hsm.Options{}).KeyAgreer(t.Context(), id); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("KeyAgreer(no mechanism) error = %v, want ErrUnsupported", err)
+	}
+	// the EC key passes for a DSTU 4145 one
+	provider := hsm.New(module, session, hsm.Options{DSTU4145KeyType: pkcs11.CKK_EC, DSTU4145DeriveMechanism: pkcs11.CKM_ECDH1_DERIVE})
+	if _, err := provider.KeyAgreer(t.Context(), hsm.KeyID([]byte{9})); !errors.Is(err, hsm.ErrKeyNotFound) {
+		t.Errorf("KeyAgreer(no such key) error = %v, want ErrKeyNotFound", err)
+	}
+	if _, err := provider.KeyAgreer(t.Context(), id); err == nil {
+		t.Error("KeyAgreer(key without a certificate) error = nil, want an error")
+	}
+
+	key, cert := agreementParty(t, "одержувач", dstu4145.M257)
+	_, err := module.CreateObject(session, []*pkcs11.Attribute{attr(pkcs11.CKA_CLASS, pkcs11.CKO_CERTIFICATE), attr(pkcs11.CKA_CERTIFICATE_TYPE, pkcs11.CKC_X_509),
+		attr(pkcs11.CKA_TOKEN, true), attr(pkcs11.CKA_ID, []byte{1}), attr(pkcs11.CKA_SUBJECT, cert.RawSubject), attr(pkcs11.CKA_VALUE, cert.Raw)})
+	check(t, err)
+	agreer, err := provider.KeyAgreer(t.Context(), id)
+	check(t, err)
+	if !slices.Equal(agreer.Public().Bytes(), key.Public().Bytes()) {
+		t.Error("KeyAgreer.Public() is not the key of the certificate")
+	}
+	if secret, err := agreer.ECDH(key.Public()); err == nil || secret != nil {
+		t.Errorf("ECDH(the token refuses the point) = %d bytes, %v, want an error", len(secret), err)
+	}
+	other, _ := agreementParty(t, "інша крива", dstu4145.M431)
+	if _, err := agreer.ECDH(other.Public()); err == nil {
+		t.Error("ECDH(key on another curve) error = nil, want an error")
+	}
+	if _, err := agreer.ECDHStandard(key.Public()); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("ECDHStandard() error = %v, want ErrUnsupported", err)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := provider.KeyAgreer(cancelled, id); !errors.Is(err, context.Canceled) {
+		t.Errorf("KeyAgreer(cancelled) error = %v, want context.Canceled", err)
+	}
+}
+
+// agreementParty returns a new key in memory with a self-signed key agreement
+// certificate.
+func agreementParty(t *testing.T, name string, curve int) (*dstu4145.PrivateKey, *x509.Certificate) {
+	t.Helper()
+	c, err := dstu4145.NamedCurve(curve)
+	check(t, err)
+	key, err := dstu4145.GenerateKey(c, rand.Reader)
+	check(t, err)
+	now := time.Now()
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: name}, NotBefore: now, NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageKeyAgreement}
+	der, err := pki.CreateCertificate(rand.Reader, tmpl, tmpl, spkiOf(t, key.Public()), key)
+	check(t, err)
+	cert, err := x509.ParseCertificate(der)
+	check(t, err)
+	return key, cert
+}
+
+// openOnDevice encrypts an envelope from a key in memory to the key agreement
+// key id and opens it on the device.
+func openOnDevice(t *testing.T, provider *hsm.Provider, module *pkcs11.Ctx, session pkcs11.SessionHandle, id string) {
+	t.Helper()
+	agreer, err := provider.KeyAgreer(t.Context(), id)
+	check(t, err)
+	raw, err := hex.DecodeString(id)
+	check(t, err)
+	check(t, module.FindObjectsInit(session, []*pkcs11.Attribute{attr(pkcs11.CKA_CLASS, pkcs11.CKO_CERTIFICATE), attr(pkcs11.CKA_ID, raw)}))
+	objects, _, err := module.FindObjects(session, 1)
+	check(t, err)
+	check(t, module.FindObjectsFinal(session))
+	values, err := module.GetAttributeValue(session, objects[0], []*pkcs11.Attribute{attr(pkcs11.CKA_VALUE, nil)})
+	check(t, err)
+	cert, err := x509.ParseCertificate(values[0].Value)
+	check(t, err)
+	key, sender := agreementParty(t, "відправник", dstu4145.M257)
+	der, err := pki.EncryptEnvelopedData(rand.Reader, []byte("конверт"), key, sender, []*x509.Certificate{cert})
+	check(t, err)
+	env, err := pki.OpenEnvelopedData(der, agreer, cert, []*x509.Certificate{sender})
+	if err != nil || string(env.Content) != "конверт" {
+		t.Fatalf("OpenEnvelopedData(on the device) = %+v, %v, want the content", env, err)
+	}
+	t.Log("envelope: ok")
+}
+
+// TestDevice signs with an existing key of a real device, see README.md, and
+// opens an envelope when HSM_AGREEMENT_KEY_ID names a key agreement key. It
+// stores nothing on the device: a shared secret is an object of the session.
 func TestDevice(t *testing.T) {
 	lib, id := os.Getenv("HSM_LIB"), os.Getenv("HSM_KEY_ID")
 	if lib == "" || id == "" {
@@ -325,7 +413,11 @@ func TestDevice(t *testing.T) {
 	check(t, err)
 	defer func() { _ = module.CloseSession(session) }() // the process ends
 	check(t, module.Login(session, pkcs11.CKU_USER, os.Getenv("HSM_PIN")))
-	provider := hsm.New(module, session, hsm.Options{DSTU4145Mechanism: number("HSM_DSTU_MECHANISM"), DSTU4145KeyType: number("HSM_DSTU_KEY_TYPE")})
+	provider := hsm.New(module, session, hsm.Options{DSTU4145Mechanism: number("HSM_DSTU_MECHANISM"), DSTU4145KeyType: number("HSM_DSTU_KEY_TYPE"),
+		DSTU4145DeriveMechanism: number("HSM_DSTU_DERIVE_MECHANISM")})
+	if agreement := os.Getenv("HSM_AGREEMENT_KEY_ID"); agreement != "" {
+		openOnDevice(t, provider, module, session, agreement)
+	}
 	key, err := provider.DescribeKey(t.Context(), id)
 	check(t, err)
 	if len(key.Profiles) == 0 {

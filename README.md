@@ -24,11 +24,11 @@
 | [`kupyna`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/kupyna) | ДСТУ 7564:2014 «Купина» — функція гешування | `hash.Hash` на 256, 384 і 512 біт та `New` на будь-який розмір 8–512 біт (розділ 5); MAC з ключем (`NewMAC`, ключ завдовжки як MAC — ДСТУ 7564 В.3); бітові повідомлення (`SumBits`, `MACBits`) |
 | [`kalyna`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/kalyna) | ДСТУ 7624:2014 «Калина» | Блоки 128, 256 і 512 бітів, режими CTR, CFB (зокрема CFB-1), OFB, CBC з доповненням Б.2/Б.3 (`Pad`, `Unpad`), CMAC, GMAC, GCM, CCM, XTS, KW і KW-p; строгий профіль стандарту (`WrapPaddedStrict`, `UnwrapPaddedStrict`, `CMACStrict`, `GMACStrict`, `NewGCMStrict`) поруч із сумісним з UAPKI |
 | [`strumok`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/strumok) | ДСТУ 8845:2019 «Струмок» — потоковий шифр | `cipher.Stream` з ключем 256 і 512 біт; відтворює контрольні приклади стандарту |
-| [`pki`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/pki) | X.509 і CMS з ДСТУ 4145 | ключ ДСТУ 4145 із сертифіката (явні параметри чи OID кривої, ДКЕ, le/be), РНОКПП і ЄДРПОУ власника, перевірка підпису сертифіката (ГОСТ 34.311, Купина-256, Купина-512), створення й перевірка CMS SignedData: файлів `.p7s` (CAdES-BES, CAdES-T і CAdES-X Long), створення XAdES-B-B, B-T, B-LT і B-LTA (вбудованих і відокремлених) і перевірка XAdES (B-B, B-T, B-LT, B-LTA), контейнерів ASiC-S і ASiC-E з CAdES і XAdES, створення й перевірка PAdES у PDF, позначок часу RFC 3161, клієнт TSP, клієнт OCSP (зокрема пакетні й підписані запити) і перевірка відповідей OCSP, перевірка CRL і статусу за повним і дельта-CRL, їх об'єднання; підписи CMS кількох осіб, додавання підпису, підпис гешу й потоку, власні атрибути; сертифікати, CRL, OCSP і CMS також з ECDSA і RSA (PKCS #1 v1.5, PSS), ключі віддалених сервісів і HSM; для ЦСК — випуск сертифікатів з іменами й розширеннями, як у ЦСК, PKCS#10, ключі PKCS#8 у форматах BC та ІІТ, ключові файли PKCS#12 і PKCS#8 з паролем (ГОСТ 28147, як у ІІТ), PKCS#12 і PKCS#8 з AES-256 і SHA-2, читання Key-6.dat ІІТ, читання й запис JKS, перетворення JKS ↔ PKCS#12, конверти CMS EnvelopedData, відповіді OCSP, CRL і позначки часу, пакети `.p7b` |
+| [`pki`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/pki) | X.509 і CMS з ДСТУ 4145 | ключ ДСТУ 4145 із сертифіката (явні параметри чи OID кривої, ДКЕ, le/be), РНОКПП і ЄДРПОУ власника, перевірка підпису сертифіката (ГОСТ 34.311, Купина-256, Купина-512), створення й перевірка CMS SignedData: файлів `.p7s` (CAdES-BES, CAdES-T і CAdES-X Long), створення XAdES-B-B, B-T, B-LT і B-LTA (вбудованих і відокремлених) і перевірка XAdES (B-B, B-T, B-LT, B-LTA), контейнерів ASiC-S і ASiC-E з CAdES і XAdES, створення й перевірка PAdES у PDF, позначок часу RFC 3161, клієнт TSP, клієнт CMP (сертифікати за ключем), клієнт OCSP (зокрема пакетні й підписані запити) і перевірка відповідей OCSP, перевірка CRL і статусу за повним і дельта-CRL, їх об'єднання; підписи CMS кількох осіб, додавання підпису, підпис гешу й потоку, власні атрибути; сертифікати, CRL, OCSP і CMS також з ECDSA і RSA (PKCS #1 v1.5, PSS), ключі віддалених сервісів і HSM; для ЦСК — випуск сертифікатів з іменами й розширеннями, як у ЦСК, PKCS#10, ключі PKCS#8 у форматах BC та ІІТ, ключові файли PKCS#12 і PKCS#8 з паролем (ГОСТ 28147, як у ІІТ), PKCS#12 і PKCS#8 з AES-256 і SHA-2, читання Key-6.dat ІІТ, читання й запис JKS, перетворення JKS ↔ PKCS#12, конверти CMS EnvelopedData, відповіді OCSP, CRL і позначки часу, пакети `.p7b` |
 | [`dstu9311`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/dstu9311) | ДСТУ 9311:2024 (алгоритм ГОСТ 28147-89) — блоковий шифр; замінив ДСТУ ГОСТ 28147:2009, що втратив чинність 01.12.2025. До v0.1.0 пакет звався `gost28147`: старий шлях імпорту лишився застарілим аліасом, `go fix` переводить код на `dstu9311` | `cipher.Block`, гамування (`NewCTR`), гамування зі зворотним зв'язком (`cipher.NewCFBEncrypter`), імітовставка (`NewMAC`, строго за ДСТУ 9311 — `MAC9311`, `MACBits`, `VerifyMAC9311`), дані довільної бітової довжини (`XORKeyStreamBits`), шифрування з імітовставкою (`EncryptWithMAC`, `DecryptWithMAC`); ДКЕ №1 з додатків 1–10 до інструкції №114, тестова таблиця ГОСТ 34.311, таблиці RFC 4357 за номерами cryptonite (`NamedSbox`), розпакування й пакування ДКЕ |
 | [`gost3410`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/gost3410) | ГОСТ Р 34.10-2001 / ГОСТ 34.310-2004 — цифровий підпис на еліптичних кривих (перенесено з cryptonite) | генерація ключів, підпис, перевірка, стиснений відкритий ключ; п'ять наборів параметрів cryptonite (`NamedCurve`) або власна крива (`NewCurve`); українського набору немає, тож і типового теж; не ГОСТ 34.310-95 |
 | [`certstore`](https://pkg.go.dev/github.com/h0rn3t/uacrypto/certstore) | — | каталог сертифікатів з пошуком за псевдонімом, відкритим ключем і призначенням ключа; пакетний імпорт «усе або нічого», нічого не робить довіреним |
-| [`hsm`](hsm) (окремий модуль, cgo) | PKCS#11 | підпис ключами HSM і токенів для `pki`; ключ не залишає пристрою |
+| [`hsm`](hsm) (окремий модуль, cgo) | PKCS#11 | підпис і розкриття конвертів ключами HSM і токенів для `pki`; ключ не залишає пристрою |
 
 ## Встановлення
 
@@ -112,9 +112,25 @@ codes, err := pki.ParseSubjectAttributes(cert) // codes.DRFO — РНОКПП, c
 
 РНОКПП і код ЄДРПОУ українські ЦСК пишуть у розширенні `subjectDirectoryAttributes`
 (OID `1.2.804.2.1.1.1.11.1.4.1.1` і `…4.2.1`); порожнє поле означає, що коду в сертифікаті немає.
+Так само читаються й пишуться код НБУ (`NBU`, `…4.3.1`), код СПФМ (`SPFM`, `…4.4.1`), коди організації, підрозділу й
+користувача (`…4.5.1`, `…4.6.1`, `…4.7.1`). Строк дії приватного ключа, часто коротший за строк сертифіката, дає
+`ParsePrivateKeyUsagePeriod`; `VerifyCertificate` його не перевіряє.
 
 `CheckCertificateSignature` перевіряє лише підпис. Ланцюг до довірених ЦСК, строки дії й призначення
 ключа перевіряє `VerifyCertificate` (див. нижче): `x509.Certificate.Verify` ДСТУ 4145 не знає.
+
+### Сертифікати за ключем (CMP)
+
+```go
+cmp := &pki.CMPClient{URL: "http://ca.diia.gov.ua/services/cmp/"}
+issued, others, err := cmp.Certificates(ctx, signKey.Public(), agreementKey.Public()) // один або два ключі
+// issued — сертифікати цих ключів, others — ЦСК, його сервери та інші з відповіді; pki.ErrCertificateNotFound
+```
+
+Той самий запит, що `GetCertificatesByKeyInfo` ІІТ: це протокол ІІТ, а не RFC 4210. ІІТ питає лише за SKI на
+ГОСТ 34.311, і сертифікатів ЦСК, які рахують SKI Купиною, не знаходить; `CMPClient` для ненайдених ключів питає ще
+й за SKI на Купині-256. Відповідь не підписана й іде відкритим HTTP, тож сертифікати з неї перевіряйте
+`VerifyCertificate`. Перевірено 2026-12-31 на серверах Дії, monobank, Укргазбанку, «Вчасно» і тестового ЦЗО.
 
 ### Перевірка підписаного файла (CMS, `.p7s`)
 
@@ -293,6 +309,20 @@ CAdES-B-LT з EN 319 122: так їх називають і [тестові пр
 `completeRevocationRefs` — по посиланню на кожен сертифікат шляху, кореневе порожнє. Посилання
 гешуються алгоритмом підписувача. Потрібен CAdES-T; відкликаний чи невідомий сертифікат — помилка.
 
+Решту форм пишуть окремі функції:
+
+```go
+long, err := pki.AddSignerValidationData(ctx, cadesT, caCerts, &pki.OCSPClient{}) // перша форма: OCSP лише про підписувача
+cadesC, responses, err := pki.AddValidationReferences(ctx, cadesT, caCerts, &pki.OCSPClient{}) // CAdES-C: самі посилання
+```
+
+Для CAdES-C збережіть `caCerts` і `responses` (`OCSPResponse.Raw`): без них підпис згодом не перевірити. Під час
+перевірки `Signer.CertificateRefs` і `Signer.OCSPRefs` дають посилання, а їхні методи `Matches` кажуть, чи це той
+сертифікат або відповідь. ІІТ у CAdES-C посилань на відповіді OCSP може не писати, як у зразку ЦЗО.
+
+Позначку часу на вміст, яку ІІТ додає до підписаних атрибутів, `VerifySignedData` віддає неперевіреною в
+`Signer.ContentTimeStampToken`; її перевіряє `VerifyTimeStampWithCertificates(token, content, czoBundle)`.
+
 `VerifySignedData` читає обидві форми: звіряє посилання зі значеннями, будує шлях і перевіряє кожну
 наявну відповідь OCSP, а статуси й час відповідей лишає на ваш розсуд: їх і довіру до кореня перевіряють
 `VerifyCertificate` і `CheckRevocation`. Обидві форми перевірено на тестових прикладах ЦЗО (`pki/testdata/czo-test-*`).
@@ -315,6 +345,17 @@ files, signers, err := pki.VerifyASiC(asice, certs) // лише файли, як
 маніфестом ІІТ байт у байт; контейнери ЦЗО з CAdES-BES, T і X Long перевіряються. Файл, якого не покриває
 жоден підпис, `VerifyASiC` не повертає; змінений файл — `ErrInvalidSignature`. Контейнери з XAdES
 (`META-INF/signatures*.xml`) `VerifyASiC` перевіряє як `VerifyXAdES`.
+
+Ще один підпис додають `AddASiCSignature` (CAdES) і `AddASiCXAdESSignature` (XAdES, лише ASiC-E):
+
+```go
+asice, err = pki.AddASiCSignature(asice, certs, false, sign) // sign — те саме, що й для створення
+```
+
+Спершу перевіряються наявні підписи, а потім і результат; старі записи не змінюються. В ASiC-E новий підпис охоплює
+**всі** файли контейнера, навіть ті, яких досі не покривав жоден підпис, і дістає наступний номер, як у ІІТ
+(`ASiCManifest002.xml`, `signature002.p7s`). В ASiC-S підписувач додається в `signature.p7s`; бібліотека ІІТ до
+ASiC-S підписів не додає.
 
 ```go
 signXAdES := func(files []pki.ASiCFile) ([]byte, error) { // відокремлений XAdES; можна додати B-T і B-LT
@@ -651,6 +692,11 @@ data, err = pki.DecryptEnvelopedData(env, agreement, myCert, []*x509.Certificate
 
 env, err = pki.EncryptEnvelopedDataKalyna(rand.Reader, data, []*x509.Certificate{theirCert}) // профіль UAPKI
 ```
+
+`OpenEnvelopedData` розкриває те саме, що й `DecryptEnvelopedData`, але повертає ще й сертифікат відправника
+(`Envelope.Sender`, nil для ефемерного ключа) і бере ключ через інтерфейс `KeyAgreer`: це `*dstu4145.PrivateKey` або
+ключ узгодження в HSM (модуль [`hsm`](hsm)). `EncryptEnvelopedDataKeyID` записує одержувачів за ідентифікатором
+ключа сертифіката, а не за видавцем і номером; такий конверт бібліотека ІІТ розкриває.
 
 Конверт — як у cryptonite, ІІТ і jkurwa: вміст шифрується ГОСТ 28147-89 у режимі CFB з ДКЕ сертифіката
 відправника, ключ вмісту — для кожного одержувача окремо через `dhSinglePass-cofactorDH-gost34311kdf`

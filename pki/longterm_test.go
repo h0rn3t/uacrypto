@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/asn1"
+	"errors"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -330,4 +332,152 @@ func unsignedAttrs(t *testing.T, der []byte) map[string][]byte {
 		attrs[a.Type.String()] = value.FullBytes
 	}
 	return attrs
+}
+
+// The attribute types and the references of the CAdES forms are those of the
+// ЦЗО examples. CAdES-C is the exception: IIT leaves the references to
+// responses empty there, RFC 5126 wants them.
+func TestValidationDataForms(t *testing.T) {
+	p := newTestPath(t, "")
+	content := []byte("договір")
+	cas := []*x509.Certificate{p.ca.cert, p.root.cert}
+	cadesT := p.cadesT(t, content, true)
+
+	cadesC, responses, err := pki.AddValidationReferences(t.Context(), cadesT, cas, &pki.OCSPClient{})
+	if err != nil {
+		t.Fatalf("AddValidationReferences() error = %v", err)
+	}
+	xlong, err := pki.AddSignerValidationData(t.Context(), cadesT, cas, &pki.OCSPClient{})
+	if err != nil {
+		t.Fatalf("AddSignerValidationData() error = %v", err)
+	}
+	for _, tt := range []struct {
+		name, sample string
+		der          []byte
+		wantOCSPRefs []int // per certificate of the path
+	}{
+		{"CAdES-C", "czo-test-c-gost.p7s", cadesC, []int{1, 1, 0}},
+		{"CAdES-X Long", "czo-test-xlong-gost.p7s", xlong, []int{1, 0, 0}},
+	} {
+		got, want := unsignedAttrs(t, tt.der), unsignedAttrs(t, readTestdata(t, tt.sample))
+		if g, w := slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)); !slices.Equal(g, w) {
+			t.Errorf("%s unsigned attributes = %q, want (%s) %q", tt.name, g, tt.sample, w)
+		}
+		refs := ocspRefsPerCertificate(t, got)
+		if !slices.Equal(refs, tt.wantOCSPRefs) {
+			t.Errorf("%s references to responses = %v, want %v", tt.name, refs, tt.wantOCSPRefs)
+		}
+		if tt.name == "CAdES-X Long" {
+			if sample := ocspRefsPerCertificate(t, want); !slices.Equal(refs, sample) {
+				t.Errorf("%s references to responses = %v, want (%s) %v", tt.name, refs, tt.sample, sample)
+			}
+		}
+	}
+
+	_, signers, err := pki.VerifySignedData(cadesC, nil, nil)
+	if err != nil {
+		t.Fatalf("VerifySignedData(CAdES-C) error = %v", err)
+	}
+	s := signers[0]
+	if s.Chain != nil || s.OCSP != nil || s.TimeStamp == nil {
+		t.Errorf("VerifySignedData(CAdES-C) = chain %v, OCSP %v, time-stamp %v, want a time-stamp alone", s.Chain, s.OCSP, s.TimeStamp)
+	}
+	if len(responses) != 2 || len(s.OCSPRefs) != 2 || len(s.CertificateRefs) != 2 {
+		t.Fatalf("CAdES-C: %d responses, %d references to responses, %d to certificates, want 2 of each", len(responses), len(s.OCSPRefs), len(s.CertificateRefs))
+	}
+	for i, path := range [][2]*x509.Certificate{{p.leaf.cert, p.ca.cert}, {p.ca.cert, p.root.cert}} {
+		// a response read back from storage
+		stored, err := pki.ParseOCSPResponse(responses[i].Raw, path[0].SerialNumber, path[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !s.OCSPRefs[i].Matches(stored) || s.OCSPRefs[i].Matches(responses[1-i]) {
+			t.Errorf("OCSPRefs[%d] must match the response about %s alone", i, path[0].Subject)
+		}
+		if !s.CertificateRefs[i].Matches(cas[i]) || s.CertificateRefs[i].Matches(cas[1-i]) {
+			t.Errorf("CertificateRefs[%d] must match %s alone", i, cas[i].Subject)
+		}
+	}
+
+	_, signers, err = pki.VerifySignedData(xlong, nil, nil)
+	if err != nil {
+		t.Fatalf("VerifySignedData(CAdES-X Long) error = %v", err)
+	}
+	if s := signers[0]; len(s.Chain) != 3 || len(s.OCSP) != 2 || s.OCSP[0] == nil || s.OCSP[1] != nil {
+		t.Errorf("VerifySignedData(CAdES-X Long) = chain of %d, OCSP %v, want 3 certificates and the response about the signer", len(s.Chain), s.OCSP)
+	}
+
+	// a signature that has references already does not get them twice
+	for name, der := range map[string][]byte{"CAdES-C": cadesC, "CAdES-X Long": xlong} {
+		if _, err := pki.AddValidationData(t.Context(), der, cas, &pki.OCSPClient{}); err == nil {
+			t.Errorf("AddValidationData(%s) error = nil, want an error", name)
+		}
+		if _, _, err := pki.AddValidationReferences(t.Context(), der, cas, &pki.OCSPClient{}); err == nil {
+			t.Errorf("AddValidationReferences(%s) error = nil, want an error", name)
+		}
+	}
+	revoked := newTestPath(t, "revoked")
+	if out, err := pki.AddSignerValidationData(t.Context(), revoked.cadesT(t, content, false), []*x509.Certificate{revoked.ca.cert, revoked.root.cert}, &pki.OCSPClient{}); err == nil {
+		t.Errorf("AddSignerValidationData(revoked signer) = %d bytes, want an error", len(out))
+	}
+}
+
+// ocspRefsPerCertificate counts the responses in every CrlOcspRef.
+func ocspRefsPerCertificate(t *testing.T, attrs map[string][]byte) []int {
+	t.Helper()
+	var refs []struct {
+		OCSP struct{ Responses []asn1.RawValue } `asn1:"optional,explicit,tag:1"`
+	}
+	if _, err := asn1.Unmarshal(attrs[oidRevocationRefs.String()], &refs); err != nil {
+		t.Fatalf("completeRevocationRefs: %v", err)
+	}
+	var counts []int
+	for _, ref := range refs {
+		counts = append(counts, len(ref.OCSP.Responses))
+	}
+	return counts
+}
+
+// The ЦЗО examples of IIT signatures carry a contentTimeStamp and references.
+func TestSignerEvidenceCZO(t *testing.T) {
+	bundle := []*x509.Certificate{readCert(t, "czo-test-tsa.der"), readCert(t, "czo-test-ocsp-ca.der"), readCert(t, "czo-test-ocsp-root.der")}
+	verify := func(file string) pki.Signer {
+		t.Helper()
+		_, signers, err := pki.VerifySignedData(readTestdata(t, file), nil, bundle)
+		if err != nil {
+			t.Fatalf("VerifySignedData(%s) error = %v", file, err)
+		}
+		return signers[0]
+	}
+	full, c := verify("czo-test-xlong-full-gost.p7s"), verify("czo-test-c-gost.p7s")
+
+	content := []byte("Test\r\n")
+	ts, err := pki.VerifyTimeStampWithCertificates(c.ContentTimeStampToken, content, bundle)
+	if err != nil {
+		t.Fatalf("content time-stamp error = %v", err)
+	}
+	if !ts.Certificate.Equal(bundle[0]) || ts.Time.After(c.TimeStamp.Time) {
+		t.Errorf("content time-stamp = %v by %s, want one by the ЦЗО test TSA not after the signature's %v", ts.Time, ts.Certificate.Subject, c.TimeStamp.Time)
+	}
+	if _, err := pki.VerifyTimeStampWithCertificates(c.ContentTimeStampToken, []byte("test\r\n"), bundle); !errors.Is(err, pki.ErrInvalidSignature) {
+		t.Errorf("content time-stamp over other content error = %v, want ErrInvalidSignature", err)
+	}
+	if _, err := pki.VerifyTimeStamp(c.ContentTimeStampToken, content); err == nil {
+		t.Error("VerifyTimeStamp(token without the TSA certificate) error = nil, want an error")
+	}
+
+	if len(c.CertificateRefs) != 2 || !c.CertificateRefs[0].Matches(full.Chain[1]) || !c.CertificateRefs[1].Matches(full.Chain[2]) {
+		t.Errorf("czo-test-c-gost.p7s certificate references = %+v, want the CA and the root", c.CertificateRefs)
+	}
+	if c.OCSPRefs != nil {
+		t.Errorf("czo-test-c-gost.p7s references to responses = %+v, want none", c.OCSPRefs)
+	}
+	if len(full.OCSPRefs) != 2 || !full.OCSPRefs[0].Matches(full.OCSP[0]) || !full.OCSPRefs[1].Matches(full.OCSP[1]) {
+		t.Errorf("czo-test-xlong-full-gost.p7s references to responses = %+v, want its two responses", full.OCSPRefs)
+	}
+
+	plain := mustSign(t, newTestSigner(t), content)
+	if _, signers, err := pki.VerifySignedData(plain, nil, nil); err != nil || signers[0].ContentTimeStampToken != nil || signers[0].CertificateRefs != nil {
+		t.Errorf("VerifySignedData(CAdES-BES) = %+v, %v, want no time-stamp and references", signers, err)
+	}
 }
