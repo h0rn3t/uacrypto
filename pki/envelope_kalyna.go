@@ -17,6 +17,10 @@ import (
 )
 
 var (
+	// Only the algorithm of an originatorKey; its polynomial basis counterpart is
+	// oidDSTU4145Kupyna256.
+	oidDSTU4145Kupyna256ONB = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 6, 1, 2}
+
 	oidDHCofactorKupynaKDF = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 7}
 	oidDHStandardKupynaKDF = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 8}
 	oidKalynaCMSWrap       = asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 1, 3, 11}

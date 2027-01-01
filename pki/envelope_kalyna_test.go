@@ -58,6 +58,49 @@ func TestDecryptUAPKIEnvelopedData(t *testing.T) {
 	}
 }
 
+// TestDecryptUAPKIEnvelopedDataKupynaOriginator opens envelopes of UAPKI
+// 3.0.0-rc.1, whose originatorKey is named by the basis and the hash of the KDF
+// and has NULL parameters (order 687 of 2020-10-27, clause 3).
+func TestDecryptUAPKIEnvelopedDataKupynaOriginator(t *testing.T) {
+	pbKey, pbCert := uapkiRecipient(t)
+	onbKey, err := pki.ParsePKCS8PrivateKey(readTestdata(t, "uapki-rc1-onb.p8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	onbCert, err := x509.ParseCertificate(readTestdata(t, "uapki-rc1-onb.cer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbOID := mustMarshal(t, asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 6, 1, 1})
+	onbOID := mustMarshal(t, asn1.ObjectIdentifier{1, 2, 804, 2, 1, 1, 1, 1, 3, 6, 1, 2})
+	want := []byte("uacrypto UAPKI CMS reference")
+	for _, tt := range []struct {
+		name            string
+		key             *dstu4145.PrivateKey
+		cert            *x509.Certificate
+		oid, otherBasis []byte
+	}{
+		{"uapki-rc1-pb.der", pbKey, pbCert, pbOID, onbOID},
+		{"uapki-rc1-onb.der", onbKey, onbCert, onbOID, pbOID},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			der := readTestdata(t, tt.name)
+			got, err := pki.DecryptEnvelopedData(der, tt.key, tt.cert, nil)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("DecryptEnvelopedData(%s) = %q, %v, want %q", tt.name, got, err, want)
+			}
+
+			if n := bytes.Count(der, tt.oid); n != 1 {
+				t.Fatalf("%s has the originator algorithm %d times, want 1", tt.name, n)
+			}
+			wrong := bytes.Replace(der, tt.oid, tt.otherBasis, 1)
+			if got, err := pki.DecryptEnvelopedData(wrong, tt.key, tt.cert, nil); !errors.Is(err, x509.ErrUnsupportedAlgorithm) {
+				t.Errorf("DecryptEnvelopedData(%s, originator of the other basis) = %q, %v, want %v", tt.name, got, err, x509.ErrUnsupportedAlgorithm)
+			}
+		})
+	}
+}
+
 // TestDecryptKalynaEnvelopeAlgorithms changes the algorithms of the
 // KeyAgreeRecipientInfo of a UAPKI envelope that decrypts.
 func TestDecryptKalynaEnvelopeAlgorithms(t *testing.T) {

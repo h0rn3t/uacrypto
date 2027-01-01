@@ -164,6 +164,24 @@ SHA-256:
 `make -C parity uapki-cms`: UAPKI розкриває конверти `EncryptEnvelopedDataKalyna`, а uacrypto — конверти UAPKI
 з обома KDF.
 
+Конверти UAPKI [`v3.0.0-rc.1`](https://github.com/specinfo-ua/UAPKI/releases/tag/v3.0.0-rc.1) (коміт `6c1a532f`)
+створені 2027-01-01 методом `ENCRYPT` з KDF `1.2.804.2.1.1.1.1.3.7`, вміст — `uacrypto UAPKI CMS reference`.
+Відтоді UAPKI називає алгоритм `originatorKey` за базисом ключа й гешем KDF, а параметри — NULL
+(Технічні специфікації до RFC 5652, наказ № 687 від 27.10.2020, п. 3):
+
+| Файл | Що це |
+|---|---|
+| `uapki-rc1-pb.der` | `originatorKey` з `1.2.804.2.1.1.1.1.3.6.1.1` (поліноміальний базис), для `uapki-test-diia-encryption.cer` |
+| `uapki-rc1-onb.der` | `originatorKey` з `1.2.804.2.1.1.1.1.3.6.1.2` (ОНБ), для `uapki-rc1-onb.cer` |
+| `uapki-rc1-onb.cer`, `uapki-rc1-onb.p8` | тестовий одержувач на кривій M173 в ОНБ: самопідписаний сертифікат і ключ PKCS#8 без пароля, створені uacrypto |
+
+```text
+5023e269b2f6f95b6b1100929792b8ca2c31a1cf0f44ed5efe12a252ab7ff886  uapki-rc1-pb.der
+3599b391ff9cdaa4b26ac365ef49143cf6d510441a99a68fdda247e2a5c36a44  uapki-rc1-onb.der
+66933f458de695a2655539d085fd3c20ffc808410543c511c8987f0a9c756369  uapki-rc1-onb.cer
+b4461ac57f8c1e12af7bb81b54863ec25e96906023446aeb0592eb113f3c5135  uapki-rc1-onb.p8
+```
+
 `uapki-sign-hash-sha256.p7s` — підпис чужого гешу: створено 2026-12-11 методом `SIGN` UAPKI того самого коміту
 ключем підпису `5BC6C06E…4513315C` з `uapki-test-diia.p12` (як у `test/data/sign-pkcs12-memory.json` UAPKI).
 Параметри: CAdES-BES, відокремлений, `signAlgo` ДСТУ 4145 + ГОСТ 34.311 (`1.2.804.2.1.1.1.1.3.1.1`),

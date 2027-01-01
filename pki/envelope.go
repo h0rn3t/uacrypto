@@ -465,6 +465,14 @@ func originatorKey(wrapper asn1.RawValue, curve *dstu4145.Curve, pool []*x509.Ce
 		return nil, nil, err
 	}
 	littleEndian, onb, ok := dstuKeyAlgorithm(opk.Algorithm.Algorithm)
+	// The Technical specifications to RFC 5652 (order 687 of 2020-10-27, clause
+	// 3) name an ephemeral key by its basis and the hash of the KDF too.
+	switch {
+	case opk.Algorithm.Algorithm.Equal(oidDSTU4145Kupyna256):
+		littleEndian, onb, ok = true, false, true
+	case opk.Algorithm.Algorithm.Equal(oidDSTU4145Kupyna256ONB):
+		littleEndian, onb, ok = true, true, true
+	}
 	if !ok || onb != curve.IsONB() {
 		return nil, nil, fmt.Errorf("key algorithm %v: %w", opk.Algorithm.Algorithm, x509.ErrUnsupportedAlgorithm)
 	}
