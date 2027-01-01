@@ -9,6 +9,7 @@
 #   make cryptonite-params — таблиці замін, криві ГОСТ 34.10 і ДСТУ 4145 в ОНБ: еталонні таблиці testdata з cryptonite
 #   make cryptonite-cms — CMS з ДСТУ 4145 в ОНБ і ГОСТ 34.311 в обидва боки з модулем pkix cryptonite (потрібна iconv)
 #   make uapki-sign — підписи CMS (ДСТУ в ПБ та ОНБ, ECDSA, RSA) і PKCS#12 в обидва боки з повною UAPKI
+#   make cmp      — запит CMP ІІТ і розбір відповіді: ті самі, що в ua-kep (Rust); відповідь збережена, мережі не треба
 #   make openssl  — підписи CMS (ECDSA, RSA, RSA-PSS), PKCS#8 і PKCS#12 в обидва боки з OpenSSL (OPENSSL змінює програму)
 #   make java     — PKCS#12 і JKS в обидва боки з keytool (KEYTOOL змінює програму)
 #   make hsm      — модуль hsm із SoftHSM у контейнері (потрібен docker)
@@ -38,7 +39,7 @@ OPENSSL    ?= $(shell command -v openssl)
 KEYTOOL    ?= $(if $(JAVA_HOME),$(JAVA_HOME)/bin/keytool,$(shell command -v keytool))
 CRYPTONITE_CMS_DIRS := cryptonite/c pthread/c asn1/c pkix/c/api pkix/c/crypto pkix/c/engine pkix/c/struct storage/c
 
-.PHONY: all cms envelope tsa czo iit cryptonite cryptonite-params cryptonite-cms uapki-sign openssl java hsm uapki uapki-kalyna uapki-cms clean
+.PHONY: all cms envelope tsa czo iit cryptonite cryptonite-params cryptonite-cms uapki-sign openssl java cmp hsm uapki uapki-kalyna uapki-cms clean
 SIGS := $(addprefix $(OUT)/,rust_sigs.txt cryptodstu_sigs.txt jkurwa_sigs.txt li0ard_sigs.txt)
 all: $(OUT)/cases.txt $(SIGS) cms envelope
 	cat $(SIGS) > $(OUT)/foreign_sigs.txt
@@ -203,10 +204,16 @@ openssl:
 java:
 	go run . java $(KEYTOOL)
 
+# Пошук сертифікатів за протоколом CMP ІІТ. Окремий крейт: ua-kep тягне багато залежностей, решті звірки не потрібних
+cmp:
+	mkdir -p $(OUT)
+	go run . cmp-gen ../pki/testdata/iit-123456.pfx ../pki/testdata/cmp-ukrgasbank.der ../pki/testdata/ukrgasbank-tsp.der $(OUT)/go_cmp.txt
+	cargo run --release --locked -q --manifest-path uakep/Cargo.toml -- $(OUT)/go_cmp.txt
+
 # Тести модуля hsm із SoftHSM у контейнері: у систему нічого не ставиться
 hsm:
 	docker build -t uacrypto-hsm-test ../hsm
 	docker run --rm -v "$(abspath ..)":/src:ro -v "$(shell go env GOMODCACHE)":/go/pkg/mod:ro uacrypto-hsm-test
 
 clean:
-	rm -rf $(OUT) rust/target jkurwa/node_modules li0ard/node_modules
+	rm -rf $(OUT) rust/target uakep/target jkurwa/node_modules li0ard/node_modules

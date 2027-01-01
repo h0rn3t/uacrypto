@@ -16,7 +16,9 @@ import (
 
 // The certificate lookup of IIT CMP servers: a CMS data with little-endian
 // 32-bit words around the key identifiers, not a PKIMessage of RFC 4210. The
-// layout is what the IIT library sends.
+// layout is what the IIT library sends; jkurwa (lib/services/cmp.js) sends the
+// same bytes. UAPKI (Uapki.Cmp.cs), which names the fields, writes four key
+// identifiers and not three, and qca.ukrgasbank.com then misses the flags.
 const (
 	cmpLookup   = 13 // the message type, in the request and in the answer
 	cmpFound    = 1  // the result in the answer
@@ -26,7 +28,10 @@ const (
 )
 
 // A CMPClient asks the CMP server of a Ukrainian CA for the certificates of
-// a key over HTTP, as GetCertificatesByKeyInfo of the IIT library does.
+// a key over HTTP, as GetCertificatesByKeyInfo of the IIT library does. The
+// protocol is IIT's own and has no public specification: it is not the
+// Certificate Management Protocol of RFC 4210, and it only looks certificates
+// up, it does not request or revoke them.
 type CMPClient struct {
 	URL        string       // such as http://ca.diia.gov.ua/services/cmp/
 	HTTPClient *http.Client // nil: a client with a 30-second timeout
@@ -123,8 +128,12 @@ func cmpRequest(keys []*dstu4145.PublicKey, profile SignatureProfile) ([]byte, e
 	msg = binary.LittleEndian.AppendUint32(msg, 2)
 	msg = append(msg, slices.Concat(ids...)...)
 	msg = append(msg, make([]byte, cmpKeyIDLen)...) // a third identifier, always empty
-	for _, word := range []uint32{1, 1, 0} {
-		msg = binary.LittleEndian.AppendUint32(msg, word)
+	for _, flag := range []uint32{
+		1, // Chain: with the certificates of the CA
+		1, // IncludeAll: with those of its CMP, TSP and OCSP servers
+		0, // SignResponse: as IIT; servers differ: another form of answer, unsigned, or HTTP 500
+	} {
+		msg = binary.LittleEndian.AppendUint32(msg, flag)
 	}
 	der, err := asn1.Marshal(cmpContentInfo{oidData, msg})
 	if err != nil {

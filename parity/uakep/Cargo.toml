@@ -1,0 +1,9 @@
+[package]
+name = "uakep-parity"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ua-kep = { version = "=1.3.0", default-features = false, features = ["keys", "asice"] }
+der = "0.7"
+hex = "0.4"

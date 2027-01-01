@@ -1,6 +1,7 @@
 coverage.out
 parity/out/
 parity/rust/target/
+parity/uakep/target/
 parity/jkurwa/node_modules/
 parity/li0ard/node_modules/
 /parity/parity
